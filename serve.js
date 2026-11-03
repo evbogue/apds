@@ -1,6 +1,7 @@
 import db from './db.json' with { type: 'json'}
 import { serveDir, serveFile } from 'https://deno.land/std/http/file_server.ts'
 import { apds } from './apds.js'
+import { createBlobHandler } from './blobs.js'
 import { createGossip } from './gossip.js'
 
 await apds.start('apdsv1')
@@ -16,6 +17,11 @@ if (!await apds.pubkey()) {
 const sockets = new Set()
 const REQUEST_COOLDOWN_MS = 30000
 const requestCooldown = new Map()
+
+// Explicit blob retrieval over HTTP. Serves any blob in the local apds store
+// by its 44-character hash at GET /blobs/<hash>, with proper content types
+// (the directory() fallthrough below serves blobs as application/json).
+const serveBlob = createBlobHandler({ get: (hash) => apds.get(hash) })
 
 const isHash = (value) => typeof value === 'string' && value.length === 44
 const canRequest = (hash) => {
@@ -263,6 +269,8 @@ Deno.serve(
   async (r) => {
   const httpGossip = await handleHttpGossip(r)
   if (httpGossip) { return httpGossip }
+  const blob = await serveBlob(r)
+  if (blob) { return blob }
   try {
     const { socket, response } = Deno.upgradeWebSocket(r)
     await apdsbot(socket)
