@@ -7,6 +7,22 @@ Try it at https://apds.anproto.com/
 ---
 MIT
 
+## Relay runtime support
+
+The standalone relay currently runs on Deno through `serve.js`. Node is
+planned as a second supported runtime, with Deno retained and tested alongside
+it. The Node launcher and end-to-end parity checks are pending.
+
+Both launchers should use the same HTTP routes, blob handler, gossip,
+WebSocket message handling, and signed-record logic. Runtime-specific
+adapters supply listeners, WebSocket upgrades, static file access, storage,
+and shutdown. Use the same acceptance suite for Deno and Node.
+
+Keep Deno in production while validating Node on loopback with a private
+copy of the relay state. Give each instance its own writable store. Compare
+the relay public key, historical records and blobs, and Wiredove behavior
+before considering a production switch.
+
 ## Blob retrieval over HTTP (`blobs.js`)
 
 `createBlobHandler` exposes the local blob store over HTTP so any host
