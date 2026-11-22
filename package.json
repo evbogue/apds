@@ -1,0 +1,13 @@
+{
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/relay-interop.mjs"
+  },
+  "dependencies": {
+    "ws": "8.21.0"
+  }
+}

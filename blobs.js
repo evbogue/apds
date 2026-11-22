@@ -66,9 +66,9 @@ export const handleBlobRequest = async (urlString, { get, basePath = '/blobs' } 
   const prefix = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath
   if (!url.pathname.startsWith(prefix + '/')) { return null }
   let hash
-  try { hash = decodeURIComponent(url.pathname.slice(prefix.length + 1)) } catch { return null }
-  // Reject nested paths: exactly one segment after the base path.
-  if (hash.includes('/')) { return null }
+  const segment = url.pathname.slice(prefix.length + 1)
+  if (segment.includes('/')) { return null }
+  try { hash = decodeURIComponent(segment) } catch { return null }
   if (!isBlobHash(hash)) {
     return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'bad blob hash' }
   }

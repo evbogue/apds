@@ -1,19 +1,20 @@
 import { decode } from './lib/base64.js'
 import { cachekv } from './lib/cachekv.js'
-import { idbkv } from './lib/idbkv.js'
 import { human } from './lib/human.js'
 import { vb } from './lib/vb.js'
-import { an } from 'https://esm.sh/gh/evbogue/anproto@ddc040c/an.js'
+import { an } from './lib/an.js'
 
 let db
 let hashLog = []
 let openedLog = []
 let newMessages = false
 let sort = true
+let revision = 0
 
 export const apds = {}
 
 const rebuildOpenedLog = async () => {
+  const startedAt = revision
   const newArray = []
 
   await Promise.all(hashLog.map(async (hash) => {
@@ -58,6 +59,8 @@ const rebuildOpenedLog = async () => {
     newLog.push(msg.hash)
   })
 
+  // A write may have arrived while this rebuild was reading the store.
+  if (revision !== startedAt) return
   hashLog = newLog
   openedLog = newArray
   newMessages = true
@@ -65,14 +68,16 @@ const rebuildOpenedLog = async () => {
 }
 
 apds.ensureOpenLog = async () => {
-  if (sort || !openedLog.length) {
+  if (sort) {
     await rebuildOpenedLog()
   }
 }
 
-apds.start = async (appId) => {
-  if ('indexedDB' in globalThis) {
+apds.start = async (appId, store) => {
+  if (store) db = store
+  if (!store && 'indexedDB' in globalThis) {
     try {
+      const { idbkv } = await import('./lib/idbkv.js')
       db = await idbkv(appId)
       const migrationFlag = 'cachekv_migrated_v1'
       const migrationDone = await db.get(migrationFlag)
@@ -236,6 +241,8 @@ apds.make = async (data) => {
   const hash = await apds.hash(data)
 
   await db.put(hash, data)
+  revision++
+  sort = true
 
   return hash
 }
@@ -258,18 +265,21 @@ apds.add = async (msg) => {
   const opened = await apds.open(msg)
   if (opened) {
     const hash = await apds.make(msg)
+    const text = await apds.get(opened.substring(13))
     if (!hashLog.includes(hash)) {
       hashLog.push(hash)
+      revision++
       const obj = {
         hash,
         sig: msg
       }
       obj.author = obj.sig.substring(0, 44)
       obj.opened = opened
-      obj.text = await apds.get(obj.opened.substring(13))
+      obj.text = text
       obj.ts = obj.opened.substring(0, 13)
       openedLog.push(obj)
       newMessages = true
+      if (db.flushOnAdd) await db.put('hashlog', JSON.stringify(hashLog))
       sort = true
       return true
     }
@@ -315,6 +325,7 @@ apds.purgeAuthor = async (author) => {
   }
 
   if (hashesToRemove.size) {
+    revision++
     hashLog = hashLog.filter(hash => !hashesToRemove.has(hash))
     openedLog = openedLog.filter(msg => msg.author !== author)
     newMessages = true

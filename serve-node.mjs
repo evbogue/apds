@@ -1,0 +1,90 @@
+import { createServer } from 'node:http'
+import { createReadStream } from 'node:fs'
+import { stat } from 'node:fs/promises'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
+import { WebSocketServer } from 'ws'
+import { apds } from './apds.js'
+import { createRelay, connectPeer } from './relay-server.js'
+import { openRelayStore } from './lib/relay-node-store.mjs'
+
+const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
+if (!APDS_DATA_DIR) throw new Error('Set APDS_DATA_DIR to a private relay data directory')
+
+const types = {
+  html: 'text/html; charset=utf-8',
+  js: 'text/javascript; charset=utf-8',
+  css: 'text/css; charset=utf-8',
+  png: 'image/png'
+}
+
+async function serveStatic(request, filename = new URL(request.url).pathname) {
+  if (filename === '/') filename = '/index.html'
+  const headers = new Headers({ 'Access-Control-Allow-Origin': '*' })
+  // Serve browser assets only. A state directory can live inside the checkout.
+  if (!/^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(filename)) {
+    return new Response('Not found', { status: 404, headers })
+  }
+  if (!['GET', 'HEAD'].includes(request.method)) {
+    return new Response('Method not allowed', { status: 405, headers })
+  }
+  const file = new URL('.' + filename, import.meta.url)
+  const info = await stat(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (!info?.isFile()) return new Response('Not found', { status: 404, headers })
+  headers.set('Content-Type', types[filename.split('.').pop()])
+  headers.set('Content-Length', info.size)
+  const body = request.method === 'HEAD' ? null : Readable.toWeb(createReadStream(file))
+  return new Response(body, { headers })
+}
+
+const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR) })
+const peers = new WebSocketServer({ noServer: true })
+const server = createServer(async (incoming, outgoing) => {
+  try {
+    const url = new URL(incoming.url, 'http://relay.invalid')
+    const request = new Request(url, {
+      method: incoming.method,
+      headers: incoming.headers,
+      ...(!['GET', 'HEAD'].includes(incoming.method)
+        ? { body: Readable.toWeb(incoming), duplex: 'half' }
+        : {})
+    })
+    const response = await relay.handle(request)
+    outgoing.writeHead(response.status, Object.fromEntries(response.headers))
+    if (response.body && incoming.method !== 'HEAD') {
+      await pipeline(Readable.fromWeb(response.body), outgoing)
+    } else {
+      await response.body?.cancel()
+      outgoing.end()
+    }
+  } catch (error) {
+    console.error('[relay] HTTP adapter failed', error)
+    if (outgoing.headersSent) outgoing.destroy()
+    else outgoing.writeHead(500).end()
+  }
+})
+
+server.on('upgrade', (request, socket, head) => {
+  peers.handleUpgrade(request, socket, head, ws => {
+    ws.on('error', error => console.error('[relay] WebSocket failed', error))
+    relay.attachSocket(ws)
+    ws.onopen()
+  })
+})
+
+server.listen(Number(APDS_PORT), APDS_HOST, () => {
+  const { address, port } = server.address()
+  console.log(`APDS Node listening on ${address}:${port}`)
+})
+const stopPeer = APDS_PEER && connectPeer(relay, APDS_PEER)
+function shutdown() {
+  stopPeer?.()
+  relay.stop()
+  for (const ws of peers.clients) ws.terminate()
+  peers.close()
+  server.close(() => process.exit(0))
+}
+process.once('SIGINT', shutdown)
+process.once('SIGTERM', shutdown)

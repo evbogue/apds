@@ -9,19 +9,35 @@ MIT
 
 ## Relay runtime support
 
-The standalone relay currently runs on Deno through `serve.js`. Node is
-planned as a second supported runtime, with Deno retained and tested alongside
-it. The Node launcher and end-to-end parity checks are pending.
+The standalone relay runs on Deno and Node. Both launchers use the same
+HTTP routes, blob handling, gossip, WebSocket messages, and signed-record
+logic. Deno continues to use its existing store. Node uses a private
+directory for the relay keypair, records, blobs, and indexes.
 
-Both launchers should use the same HTTP routes, blob handler, gossip,
-WebSocket message handling, and signed-record logic. Runtime-specific
-adapters supply listeners, WebSocket upgrades, static file access, storage,
-and shutdown. Use the same acceptance suite for Deno and Node.
+Run from the APDS checkout:
 
-Keep Deno in production while validating Node on loopback with a private
-copy of the relay state. Give each instance its own writable store. Compare
-the relay public key, historical records and blobs, and Wiredove behavior
-before considering a production switch.
+```sh
+APDS_HOST=127.0.0.1 APDS_PORT=9000 deno run --no-lock -A serve.js
+npm ci
+APDS_DATA_DIR=/path/to/private/apds-state APDS_PORT=9001 node serve-node.mjs
+```
+
+Node requires Node 22 or newer and binds to loopback by default. Deno's
+existing defaults are port 9000 on all interfaces and namespace `apdsv1`.
+Set `APDS_NAMESPACE` for an isolated Deno relay. Give each relay its own
+writable state.
+
+Set `APDS_PEER=ws://127.0.0.1:9000` when starting the Node instance above,
+or point a Deno instance at the Node relay. Configure the URL on one end
+of the pair. Either runtime can dial the other, and the connection
+relays new signed records and handles missing-blob requests in both
+directions. The dialer reconnects after disconnect. Use a verified snapshot
+to seed historical state.
+
+Run `npm test` with both runtimes installed to check loopback replication
+in both connection directions, missing blobs, HTTP reads, and a Node
+restart. Production remains on Deno. Historical-state import and Wiredove
+acceptance are pending.
 
 ## Blob retrieval over HTTP (`blobs.js`)
 
