@@ -2,7 +2,7 @@ import db from './db.json' with { type: 'json'}
 import { createBlobHandler } from './blobs.js'
 import { createGossip } from './gossip.js'
 
-export async function createRelay({ apds, namespace = 'apdsv1', store, serveStatic }) {
+export async function createRelay({ apds, namespace = 'apdsv1', store, serveStatic, gitGossip }) {
   await apds.start(namespace, store)
 
   if (!await apds.pubkey()) {
@@ -58,6 +58,9 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
     intervalMs: 10000,
   })
   gossipQueue.start()
+  const gitTimer = gitGossip && setInterval(() => {
+    gitGossip.scan(sockets).catch(error => console.error('[git gossip] scan failed', error))
+  }, 3000)
 
   const apdsbot = (ws) => {
     sockets.add(ws)
@@ -94,7 +97,10 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
     }
     ws.onmessage = async (m) => {
       try {
-        if (typeof m.data !== 'string') return
+        if (typeof m.data !== 'string') {
+          await gitGossip?.receive(m.data, ws)
+          return
+        }
         await handleIncomingMessage(m.data, (msg) => {
           if (ws.readyState === 1) { ws.send(msg) }
         }, () => {}, ws)
@@ -139,6 +145,10 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
       }
     }
     const yaml = await apds.parseYaml(msg)
+    if (gitGossip && yaml.type === 'git-update' && yaml.repo?.format === 'anproto' &&
+        isHash(yaml.repo.id) && !await apds.get(yaml.repo.id)) {
+      requestFromPeer(send, yaml.repo.id)
+    }
     if (yaml.previous) {
       const prev = await apds.get(yaml.previous)
       if (!prev) {
@@ -275,7 +285,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
       return new Response('Internal server error', { status: 500 })
     }
   }
-  return { handle, attachSocket: apdsbot, stop: gossipQueue.stop }
+  return { handle, attachSocket: apdsbot, stop() { clearInterval(gitTimer); gossipQueue.stop() } }
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.
@@ -289,6 +299,7 @@ export function connectPeer(relay, url) {
   let stopped = false
   const connect = () => {
     socket = new WebSocket(endpoint)
+    socket.binaryType = 'arraybuffer'
     relay.attachSocket(socket)
     socket.addEventListener('close', () => {
       if (!stopped) retry = setTimeout(connect, 1000)

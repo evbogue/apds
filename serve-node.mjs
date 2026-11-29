@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocketServer } from 'ws'
 import { apds } from './apds.js'
 import { createRelay, connectPeer } from './relay-server.js'
+import { createGitGossip } from './lib/git-gossip.mjs'
 import { attachGitPeer } from './lib/git-peer.mjs'
 import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
@@ -41,8 +42,11 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
   return new Response(body, { headers })
 }
 
-const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR) })
 const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
+const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
+if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
+const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories })
+const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR), gitGossip })
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })
 const server = createServer(async (incoming, outgoing) => {

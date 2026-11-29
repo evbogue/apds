@@ -93,3 +93,16 @@ from the APDS log and binary AndFS blocks from the local APDS block store.
 It shares the relay listener and uses a separate path from social gossip.
 Expose WebSocket upgrades for this path to peers that should be able to
 discover and fetch the repositories stored by the relay.
+
+Set `APDS_GIT_REPOS` to the comma-separated repository IDs this APDS should
+keep available through ordinary gossip connections. When APDS receives an
+update signed by one of those repositories' publishers, it requests the
+manifest and missing AndFS blocks from its connected peers and verifies the
+blocks before saving them in APDS. Incomplete transfers are retried. Node
+relays can supply blocks they already have even when their own watch list is
+empty. The log and storage stay in APDS. ANBot verifies and selects the Git
+ref separately.
+
+Run `sh test/git-gossip.sh` with a sibling ANBot checkout (or set
+`ANBOT_TEST_REPO`) to verify a new signed update triggers block replication
+over a normal APDS gossip connection.
