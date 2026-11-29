@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocketServer } from 'ws'
 import { apds } from './apds.js'
 import { createRelay, connectPeer } from './relay-server.js'
+import { attachGitPeer } from './lib/git-peer.mjs'
 import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
 
@@ -43,6 +44,7 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
 const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR) })
 const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
 const peers = new WebSocketServer({ noServer: true })
+const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })
 const server = createServer(async (incoming, outgoing) => {
   try {
     const url = new URL(incoming.url, 'http://relay.invalid')
@@ -72,6 +74,13 @@ const server = createServer(async (incoming, outgoing) => {
 })
 
 server.on('upgrade', (request, socket, head) => {
+  if (new URL(request.url, 'http://relay.invalid').pathname === '/andfs/peer') {
+    gitPeers.handleUpgrade(request, socket, head, ws => {
+      ws.on('error', error => console.error('[git peer] WebSocket failed', error))
+      attachGitPeer(ws, apds, andfsBlocks)
+    })
+    return
+  }
   peers.handleUpgrade(request, socket, head, ws => {
     ws.on('error', error => console.error('[relay] WebSocket failed', error))
     relay.attachSocket(ws)
@@ -89,6 +98,8 @@ function shutdown() {
   relay.stop()
   for (const ws of peers.clients) ws.terminate()
   peers.close()
+  for (const ws of gitPeers.clients) ws.terminate()
+  gitPeers.close()
   server.close(() => process.exit(0))
 }
 process.once('SIGINT', shutdown)

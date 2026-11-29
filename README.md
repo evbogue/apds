@@ -84,3 +84,12 @@ By default it sends `{ type: "anproto", sigs: ["...==", ...] }` (batched + throt
 Notes:
 - The server writes `subscriptions.json` and `vapid.json` locally.
 - Set `VAPID_SUBJECT` (e.g. `mailto:you@example.com` or `https://your.site`) if you don’t want the default.
+
+### Git peer requests
+
+The Node relay exposes a read-only WebSocket at `/andfs/peer` for ANBot Git
+clients. It returns signed repository advertisements and update records
+from the APDS log and binary AndFS blocks from the local APDS block store.
+It shares the relay listener and uses a separate path from social gossip.
+Expose WebSocket upgrades for this path to peers that should be able to
+discover and fetch the repositories stored by the relay.
