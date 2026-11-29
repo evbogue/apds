@@ -108,10 +108,11 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
         console.error('[relay] message failed', error)
       }
     }
-    ws.onclose = () => {
-      sockets.delete(ws)
-      console.log('DISCONNECTED!')
+    const disconnected = () => {
+      if (sockets.delete(ws)) console.log('DISCONNECTED!')
     }
+    ws.onclose = disconnected
+    ws.onerror = disconnected
   }
 
   const handleIncomingMessage = async (msg, send, logger = () => {}, sender = null) => {
@@ -298,12 +299,19 @@ export function connectPeer(relay, url) {
   let retry
   let stopped = false
   const connect = () => {
-    socket = new WebSocket(endpoint)
-    socket.binaryType = 'arraybuffer'
-    relay.attachSocket(socket)
-    socket.addEventListener('close', () => {
-      if (!stopped) retry = setTimeout(connect, 1000)
-    })
+    const current = new WebSocket(endpoint)
+    socket = current
+    current.binaryType = 'arraybuffer'
+    relay.attachSocket(current)
+    const reconnect = () => {
+      if (stopped || retry !== undefined || socket !== current) return
+      retry = setTimeout(() => {
+        retry = undefined
+        connect()
+      }, 1000)
+    }
+    current.addEventListener('error', reconnect)
+    current.addEventListener('close', reconnect)
   }
   connect()
   return () => {

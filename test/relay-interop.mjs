@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -122,3 +123,28 @@ for (const [first, second] of [['deno', 'node'], ['node', 'deno']]) {
     }
   })
 }
+
+
+test('Node relay retries a peer that is offline at startup', { timeout: 15000 }, async t => {
+  const reserved = createServer()
+  await new Promise(resolve => reserved.listen(0, '127.0.0.1', resolve))
+  const { port } = reserved.address()
+  await new Promise(resolve => reserved.close(resolve))
+  const directory = await mkdtemp(join(tmpdir(), 'apds-reconnect-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = { ...process.env, APDS_HOST: '127.0.0.1', APDS_GIT_REPOS: '' }
+  const dialer = await launch(t, 'node', {
+    ...env, APDS_DATA_DIR: join(directory, 'dialer'), APDS_PORT: '0',
+    APDS_PEER: `ws://127.0.0.1:${port}`
+  })
+  await delay(300)
+  const listener = await launch(t, 'node', {
+    ...env, APDS_DATA_DIR: join(directory, 'listener'), APDS_PORT: String(port), APDS_PEER: ''
+  })
+  await waitFor(() => listener.connected() && dialer.connected(), 'peer did not reconnect')
+  const item = await record(await an.gen(), 'signed after reconnect')
+  await publish(listener, item.body, item.signature)
+  await verify(dialer, item)
+  await dialer.stop()
+  await listener.stop()
+})
