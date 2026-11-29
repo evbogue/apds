@@ -77,6 +77,49 @@ Observed 2026-11-29 (CST, probed from the Muse VM):
   `/andfs/blocks/` is 403-by-design in `serve-node.mjs` (`localWrite`
   only); blocks move peer-to-peer only.
 
+## Reproduction (local, 2026-11-29)
+
+Reproduced with a disposable local relay (`serve-node.mjs`, temp data dir,
+port 19102, same `relay-server.js` gossip code as live) fed the full
+browser export (980 contents, 996 sigs, 50 photo blobs) with 5 concurrent
+POSTs. Timings in `~/workspace/apds-gossip/repro-timings.csv`
+(`repro.mjs`).
+
+- Contents: fast throughout (median 6–9ms). Polls 1–6ms while the sig log
+  is empty.
+- Once signatures accumulate, every poll and every sig POST degrades
+  roughly linearly with the sig count. Poll latency: 1.3s at 100 sigs,
+  3.3s at 200, 5.4s at 300, 8.2s at 500, 9.9s at 600, 24s at 700, 14s at
+  ~1,000. Individual sig POSTs: up to 20s, 13 of 996 failed outright
+  (connection dropped while the relay was busy), plus 2
+  `ERR_STREAM_UNABLE_TO_PIPE` adapter errors in the relay log.
+- Total: 14 of 2,026 POSTs failed; 52 took over 2s or failed. Blobs:
+  50/50 fast, 0 failed.
+
+Mechanism (from `apds.js`): every signature write sets `sort=true`. The
+next poll calls `ensureOpenLog()` → `rebuildOpenedLog()`, which re-reads
+and re-verifies EVERY signature in the log — one Ed25519 `an.open` per
+sig, synchronous nacl code that blocks the event loop — plus a content
+hash check per sig, then re-sorts. Cost is O(n) per rebuild, so latency
+grows with the record count and concurrent requests stall behind the
+rebuild. That is the same failure shape as live (growing latency,
+timeouts, dropped connections), just at smaller absolute numbers; the
+live relays carry the same code plus WS peers, git-gossip scans, and the
+replication timer, so they cross client timeouts sooner.
+
+Secondary finding: one content POST returned 500
+(`r21jhyG1BkQgYn8ziUfEw5FMnbvS7p4cOG3yBhx/7Uw=`). Its YAML `previous`
+field is a ~300-char value instead of a 44-char hash; the relay does
+`apds.get(previous)`, and the file-backed store turns the key into a
+filename (`Buffer.from(key).toString('hex')`), which exceeds the 255-char
+filename limit → `ENAMETOOLONG`. Untrusted input should not be able to
+500 a request — validate key length before touching the store.
+
+Likely fix direction (for Codex): make the opened-log rebuild
+incremental (only verify new sigs since the last rebuild) instead of
+re-verifying the whole log on every write, and/or move verification off
+the request path; validate store keys by length/shape.
+
 ## Acceptance
 
 - All three vhosts answer `GET /gossip/poll?since=0&limit=1` in under 2s,
