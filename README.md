@@ -106,3 +106,16 @@ ref separately.
 Run `sh test/git-gossip.sh` with a sibling ANBot checkout (or set
 `ANBOT_TEST_REPO`) to verify a new signed update triggers block replication
 over a normal APDS gossip connection.
+
+### Node application storage
+
+- `GET /records` lists complete verified public records in stable inventory order.
+  Pass the returned `cursor` as `after` to continue. `GET /records/<encoded-id>`
+  retrieves one verified record.
+- `POST /records` accepts a complete signed record over loopback and returns
+  its ID after durable storage. Peer gossip retains its existing wire format.
+- `PUT /andfs/blocks/<hash>` writes content-addressed AndFS bytes over loopback.
+  Wiredove records its public URL metadata with `PUT /andfs/media/<hash>`
+  after writing the file. `GET /andfs/media/<hash>` reads that metadata.
+
+Keep private data outside these public record and block interfaces.

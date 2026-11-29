@@ -8,6 +8,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { an } from '../lib/an.js'
+import { encode, decode } from '../lib/base64.js'
+import nacl from '../lib/nacl-fast-es.js'
 
 async function waitFor(check, description) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -147,4 +149,48 @@ test('Node relay retries a peer that is offline at startup', { timeout: 15000 },
   await verify(dialer, item)
   await dialer.stop()
   await listener.stop()
+})
+
+test('record inventory resumes after restart and includes late records', { timeout: 15000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-records-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0',
+    APDS_DATA_DIR: directory, APDS_PEER: '', APDS_GIT_REPOS: '' }
+  let server = await launch(t, 'node', env)
+  const key = await an.gen()
+  async function signed(content, timestamp) {
+    const message = new TextEncoder().encode(String(timestamp) + await an.hash(content))
+    const signature = key.slice(0, 44) + encode(nacl.sign(message, decode(key.slice(44))))
+    return { id: await an.hash(signature), signature, content }
+  }
+  const timestamp = 1700000000000
+  const records = []
+  for (let index = 0; index < 101; index++) records.push(await signed('Record ' + index, timestamp))
+  const late = await signed('Late record', timestamp - 3600000)
+  assert.equal((await an.open(records[100].signature)).slice(0, 13), String(timestamp))
+
+  for (const item of records) {
+    const response = await fetch(server.http + '/records', { method: 'POST', body: JSON.stringify(item) })
+    assert.equal(response.status, 201)
+    assert.deepEqual(await response.json(), { id: item.id, saved: true })
+  }
+  const first = await (await fetch(server.http + '/records')).json()
+  assert.deepEqual(first, { records: records.slice(0, 100), cursor: '100', more: true })
+  await publish(server, late.signature)
+  const second = await (await fetch(server.http + '/records?after=' + first.cursor)).json()
+  assert.deepEqual(second, { records: records.slice(100), cursor: '101', more: false })
+  await server.stop()
+  server = await launch(t, 'node', env)
+  await publish(server, late.content)
+  const resumed = await (await fetch(server.http + '/records?after=' + second.cursor)).json()
+  assert.deepEqual(resumed, { records: [late], cursor: '102', more: false })
+  const lookup = await fetch(server.http + '/records/' + encodeURIComponent(late.id))
+  assert.deepEqual(await lookup.json(), late)
+  const duplicate = await fetch(server.http + '/records', { method: 'POST', body: JSON.stringify(late) })
+  assert.equal(duplicate.status, 200)
+  const denied = await fetch(server.http + '/records', {
+    method: 'POST', headers: { origin: 'https://example.com' }, body: JSON.stringify(late)
+  })
+  assert.equal(denied.status, 403)
+  await server.stop()
 })

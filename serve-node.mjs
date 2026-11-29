@@ -9,6 +9,8 @@ import { createRelay, connectPeer } from './relay-server.js'
 import { createGitGossip } from './lib/git-gossip.mjs'
 import { attachGitPeer } from './lib/git-peer.mjs'
 import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
+import { openMediaMetadata } from './lib/media-metadata.mjs'
+import { openRecordInventory } from './lib/record-inventory.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
 
 const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
@@ -43,10 +45,13 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
 }
 
 const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
+const media = openMediaMetadata(APDS_DATA_DIR, andfsBlocks)
 const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
 const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories })
-const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR), gitGossip })
+const store = openRelayStore(APDS_DATA_DIR)
+const relay = await createRelay({ apds, serveStatic, store, gitGossip })
+const records = openRecordInventory(apds, store, relay.publishRecord)
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })
 const server = createServer(async (incoming, outgoing) => {
@@ -62,7 +67,9 @@ const server = createServer(async (incoming, outgoing) => {
     const remote = incoming.socket.remoteAddress
     const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
     const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(incoming.headers.host ?? '')
-    const response = await andfsBlocks(request, local && localHost) ?? await relay.handle(request)
+    const localWrite = local && localHost
+    const response = await andfsBlocks(request, localWrite) ?? await media(request, localWrite)
+      ?? await records(request, localWrite) ?? await relay.handle(request)
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body && incoming.method !== 'HEAD') {
       await pipeline(Readable.fromWeb(response.body), outgoing)

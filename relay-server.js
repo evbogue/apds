@@ -286,7 +286,17 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
       return new Response('Internal server error', { status: 500 })
     }
   }
-  return { handle, attachSocket: apdsbot, stop() { clearInterval(gitTimer); gossipQueue.stop() } }
+  async function publishRecord({ signature, content }) {
+    const hash = await apds.hash(content)
+    const newContent = await apds.get(hash) === undefined
+    if (newContent) await apds.make(content)
+    gossipQueue.resolve(hash)
+    const added = await apds.add(signature)
+    gossipQueue.resolve(await apds.hash(signature))
+    if (newContent) broadcast(content)
+    if (added) broadcast(signature)
+  }
+  return { handle, publishRecord, attachSocket: apdsbot, stop() { clearInterval(gitTimer); gossipQueue.stop() } }
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.
