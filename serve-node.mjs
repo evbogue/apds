@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { WebSocketServer } from 'ws'
 import { apds } from './apds.js'
 import { createRelay, connectPeer } from './relay-server.js'
+import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
 
 const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
@@ -40,6 +41,7 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
 }
 
 const relay = await createRelay({ apds, serveStatic, store: openRelayStore(APDS_DATA_DIR) })
+const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
 const peers = new WebSocketServer({ noServer: true })
 const server = createServer(async (incoming, outgoing) => {
   try {
@@ -51,7 +53,10 @@ const server = createServer(async (incoming, outgoing) => {
         ? { body: Readable.toWeb(incoming), duplex: 'half' }
         : {})
     })
-    const response = await relay.handle(request)
+    const remote = incoming.socket.remoteAddress
+    const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+    const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(incoming.headers.host ?? '')
+    const response = await andfsBlocks(request, local && localHost) ?? await relay.handle(request)
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body && incoming.method !== 'HEAD') {
       await pipeline(Readable.fromWeb(response.body), outgoing)
