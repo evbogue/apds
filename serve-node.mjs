@@ -105,7 +105,7 @@ server.listen(Number(APDS_PORT), APDS_HOST, () => {
   const { address, port } = server.address()
   console.log(`APDS Node listening on ${address}:${port}`)
 })
-const stopPeer = APDS_PEER && connectPeer(relay, APDS_PEER)
+const stopPeer = APDS_PEER ? connectPeer(relay, APDS_PEER) : null
 function shutdown() {
   stopPeer?.()
   relay.stop()

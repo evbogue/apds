@@ -218,3 +218,20 @@ test('head discovery returns one latest signed record per author without history
   assert.ok(heads.every(head => !('content' in head) && !('signature' in head)))
   await relay.stop()
 })
+
+
+test('Node relay shuts down cleanly with peering disabled', { timeout: 10000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-shutdown-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const child = spawn(process.execPath, ['serve-node.mjs'], { env: {
+    ...process.env, APDS_DATA_DIR: directory, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_PEER: '', APDS_GIT_REPOS: ''
+  } })
+  t.after(() => { if (child.exitCode === null) child.kill('SIGKILL') })
+  let output = ''
+  child.stdout.on('data', text => { output += text })
+  child.stderr.on('data', text => { output += text })
+  await waitFor(() => output.includes('APDS Node listening'), 'relay did not start')
+  const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
+  child.kill('SIGTERM')
+  assert.deepEqual(await exit, { code: 0, signal: null }, output)
+})
