@@ -213,6 +213,17 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
         }
         return jsonResponse({ messages })
       }
+      if (url.pathname === '/gossip/heads' && r.method === 'GET') {
+        await apds.ensureOpenLog()
+        const heads = new Map()
+        for (const record of await apds.query()) {
+          const current = heads.get(record.author)
+          if (!current || record.ts > current.ts || (record.ts === current.ts && record.hash > current.id)) {
+            heads.set(record.author, { author: record.author, id: record.hash, ts: record.ts })
+          }
+        }
+        return jsonResponse({ heads: [...heads.values()] })
+      }
       if (url.pathname === '/gossip/poll' && r.method === 'GET') {
         const since = parseInt(url.searchParams.get('since') || '0', 10)
         const limit = parseInt(url.searchParams.get('limit') || '200', 10)

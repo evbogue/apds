@@ -194,3 +194,27 @@ test('record inventory resumes after restart and includes late records', { timeo
   assert.equal(denied.status, 403)
   await server.stop()
 })
+
+
+test('head discovery returns one latest signed record per author without history', { timeout: 15000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-heads-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const relay = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: directory, APDS_PEER: '', APDS_GIT_REPOS: '' })
+  const a = await an.gen()
+  const b = await an.gen()
+  async function signed(key, content, timestamp) {
+    const message = new TextEncoder().encode(String(timestamp) + await an.hash(content))
+    const signature = key.slice(0, 44) + encode(nacl.sign(message, decode(key.slice(44))))
+    return { content, signature, id: await an.hash(signature) }
+  }
+  const old = await signed(a, 'older', 1700000000000)
+  const latest = await signed(a, 'newer', 1700000000001)
+  const other = await signed(b, 'other', 1700000000002)
+  for (const item of [old, latest, other]) await publish(relay, item.content, item.signature)
+  const response = await fetch(relay.http + '/gossip/heads')
+  assert.equal(response.status, 200)
+  const { heads } = await response.json()
+  assert.deepEqual(new Set(heads.map(head => head.id)), new Set([latest.id, other.id]))
+  assert.ok(heads.every(head => !('content' in head) && !('signature' in head)))
+  await relay.stop()
+})
