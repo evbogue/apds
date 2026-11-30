@@ -1,9 +1,12 @@
 import db from './db.json' with { type: 'json'}
 import { createBlobHandler } from './blobs.js'
 import { createGossip } from './gossip.js'
+import { isDigest } from './lib/partition-store.js'
 
-export async function createRelay({ apds, namespace = 'apdsv1', store, serveStatic, gitGossip }) {
-  await apds.start(namespace, store)
+export const isStaticAsset = path => /^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(path === '/' ? '/index.html' : path)
+
+export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip }) {
+  await apds.start(namespace, store, privateStore)
 
   if (!await apds.pubkey()) {
     const keypair = await apds.generate()
@@ -19,9 +22,9 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
   // Explicit blob retrieval over HTTP. Serves any blob in the local apds store
   // by its 44-character hash at GET /blobs/<hash>, with proper content types
   // (the directory() fallthrough below serves blobs as application/json).
-  const serveBlob = createBlobHandler({ get: (hash) => apds.get(hash) })
+  const serveBlob = createBlobHandler({ get: (hash) => apds.getPublic(hash) })
 
-  const isHash = (value) => typeof value === 'string' && value.length === 44
+  const isHash = isDigest
   const canRequest = (hash) => {
     const now = Date.now()
     const last = requestCooldown.get(hash) || 0
@@ -120,7 +123,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
       logger(`[gossip] recv hash ${msg}`)
       const latest = await apds.getLatest(msg)
       if (latest) { send(latest.sig) }
-      const got = await apds.get(msg)
+      const got = await apds.getPublic(msg)
       if (got) {
         send(got)
         gossipQueue.resolve(msg)
@@ -247,13 +250,15 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
     if (url.pathname === '/events' || url.pathname === '/events/') {
       return serveStatic(r, '/events/index.html')
     }
-    const key = url.pathname.substring(1)
+    let key
+    try { key = decodeURIComponent(url.pathname.substring(1)) }
+    catch { return new Response('Bad request', { status: 400 }) }
     const header = new Headers()
     header.append("Content-Type", "application/json")
     header.append("Access-Control-Allow-Origin", "*")
     await apds.ensureOpenLog()
     const q = await apds.query(key)
-    if (db[key]) {
+    if (Object.hasOwn(db, key)) {
       const ar = db[key]
       return new Response(JSON.stringify(ar), {headers: header})
     }
@@ -269,11 +274,11 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, serveStat
     }
     if (q && q[0]) {
       return new Response(JSON.stringify(q), {headers: header})
-    } else if (await apds.get(key)) {
-      const blob = await apds.get(key)
-      return new Response(blob, {headers: header})
+    } else if (isDigest(key)) {
+      const blob = await apds.getPublic(key)
+      return blob === undefined ? new Response('Not found', { status: 404 }) : new Response(blob, { headers: header })
     } else {
-      return serveStatic(r)
+      return isStaticAsset(url.pathname) ? serveStatic(r) : new Response('Not found', { status: 404 })
     }
   }
 

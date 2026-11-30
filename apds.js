@@ -1,3 +1,4 @@
+import { isDigest, partitionStore } from './lib/partition-store.js'
 import { decode } from './lib/base64.js'
 import { cachekv } from './lib/cachekv.js'
 import { human } from './lib/human.js'
@@ -106,7 +107,7 @@ apds.ensureOpenLog = async () => {
   }
 }
 
-apds.start = async (appId, store) => {
+apds.start = async (appId, store, privateStore) => {
   if (store) db = store
   if (!store && 'indexedDB' in globalThis) {
     try {
@@ -144,6 +145,19 @@ apds.start = async (appId, store) => {
     db = await cachekv(appId)
   }
   
+  if (!privateStore && !store) {
+    if ('indexedDB' in globalThis) {
+      try {
+        const { idbkv } = await import('./lib/idbkv.js')
+        privateStore = await idbkv(appId + '-private-v1')
+      } catch (err) {
+        console.warn('Private IndexedDB unavailable, falling back to Cache API', err)
+      }
+    }
+    if (!privateStore) privateStore = await cachekv(appId + '-private-v1')
+  }
+  if (privateStore) db = partitionStore(db, privateStore)
+
   setInterval(async () => {
     if (newMessages) {
       await db.put('hashlog', JSON.stringify(hashLog))
@@ -284,6 +298,14 @@ apds.get = async (hash) => {
   const blob = await db.get(hash)
 
   return blob
+}
+
+// Only digest-addressed bytes that match their key may cross a public route.
+apds.getPublic = async (key) => {
+  if (!isDigest(key)) return undefined
+  const value = await db.get(key)
+  if (typeof value !== 'string' || await apds.hash(value) !== key) return undefined
+  return value
 }
 
 apds.put = async (key, value) => {

@@ -12,7 +12,10 @@ MIT
 The standalone relay runs on Deno and Node. Both launchers use the same
 HTTP routes, blob handling, gossip, WebSocket messages, and signed-record
 logic. Deno continues to use its existing store. Node uses a private
-directory for the relay keypair, records, blobs, and indexes.
+directory for relay state. Private keys and metadata are stored separately
+from digest-addressed public content. Existing private keys migrate on first
+access; keep a backup of relay state before upgrading. Browser storage uses
+the same separation and retains its existing namespace for public content.
 
 Run from the APDS checkout:
 

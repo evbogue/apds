@@ -1,11 +1,12 @@
 import { createServer } from 'node:http'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { WebSocketServer } from 'ws'
 import { apds } from './apds.js'
-import { createRelay, connectPeer } from './relay-server.js'
+import { createRelay, connectPeer, isStaticAsset } from './relay-server.js'
 import { createGitGossip } from './lib/git-gossip.mjs'
 import { attachGitPeer } from './lib/git-peer.mjs'
 import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
@@ -27,7 +28,7 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
   if (filename === '/') filename = '/index.html'
   const headers = new Headers({ 'Access-Control-Allow-Origin': '*' })
   // Serve browser assets only. A state directory can live inside the checkout.
-  if (!/^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(filename)) {
+  if (!isStaticAsset(filename)) {
     return new Response('Not found', { status: 404, headers })
   }
   if (!['GET', 'HEAD'].includes(request.method)) {
@@ -50,7 +51,8 @@ const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => 
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
 const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories })
 const store = openRelayStore(APDS_DATA_DIR)
-const relay = await createRelay({ apds, serveStatic, store, gitGossip })
+const privateStore = openRelayStore(join(APDS_DATA_DIR, 'private-v1'))
+const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip })
 const records = openRecordInventory(apds, store, relay.publishRecord)
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })

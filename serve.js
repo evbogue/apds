@@ -1,6 +1,6 @@
-import { serveDir, serveFile } from 'https://deno.land/std@0.224.0/http/file_server.ts'
+import { serveFile } from 'https://deno.land/std@0.224.0/http/file_server.ts'
 import { apds } from './apds.js'
-import { createRelay, connectPeer } from './relay-server.js'
+import { createRelay, connectPeer, isStaticAsset } from './relay-server.js'
 
 const env = name => Deno.permissions.querySync({ name: 'env', variable: name }).state === 'granted'
   ? Deno.env.get(name)
@@ -9,9 +9,14 @@ const env = name => Deno.permissions.querySync({ name: 'env', variable: name }).
 const relay = await createRelay({
   apds,
   namespace: env('APDS_NAMESPACE') || 'apdsv1',
-  serveStatic: (request, file) => file
-    ? serveFile(request, Deno.cwd() + file)
-    : serveDir(request, { enableCors: true })
+  serveStatic: (request, file = new URL(request.url).pathname) => {
+    if (file === '/') file = '/index.html'
+    if (!['GET', 'HEAD'].includes(request.method) ||
+        !isStaticAsset(file)) {
+      return new Response('Not found', { status: 404 })
+    }
+    return serveFile(request, Deno.cwd() + file)
+  }
 })
 
 const peer = env('APDS_PEER')

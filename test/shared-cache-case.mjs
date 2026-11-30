@@ -1,9 +1,16 @@
 import { apds } from '../apds.js'
 import { an } from '../lib/an.js'
+import { partitionStore } from '../lib/partition-store.js'
 
 const check = (value, message) => { if (!value) throw Error(message) }
 
 // Suppress the background persistence timer in this isolated test process.
+const oldState = new Map([['keypair', 'fake-private']])
+const newState = new Map()
+const mapStore = data => ({ get: key => data.get(key), put: (key, value) => data.set(key, value), rm: key => data.delete(key) })
+const partitioned = partitionStore(mapStore(oldState), mapStore(newState))
+check(await partitioned.get('keypair') === 'fake-private', 'private migration failed')
+check(!oldState.has('keypair') && newState.get('keypair') === 'fake-private', 'private state not isolated')
 const interval = globalThis.setInterval
 globalThis.setInterval = () => 0
 const data = new Map()
@@ -24,12 +31,15 @@ const sig2 = await an.sign(digest, second)
 
 // A stored value under the right key must still match its digest.
 data.set(digest, 'wrong body')
+check(await apds.getPublic(digest) === undefined, 'corrupt public bytes returned')
+check(await apds.getPublic('keypair') === undefined, 'private key accepted as public digest')
 await apds.add(sig1)
 await apds.ensureOpenLog()
 check(!(await apds.query()).some(record => record.text === 'wrong body'), 'unchecked body entered cache')
 check(!data.has(digest), 'corrupt body retained')
 
 await apds.make(body)
+check(await apds.getPublic(digest) === body, 'valid public bytes unavailable')
 await apds.add(sig2)
 await apds.ensureOpenLog()
 check((await apds.query()).filter(record => record.text === body).length === 2, 'shared body did not attach')
