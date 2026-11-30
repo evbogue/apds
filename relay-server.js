@@ -140,7 +140,8 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     gossipQueue.resolve(storedHash)
     const added = await apds.add(msg)
     if (!known || added) broadcast(msg, sender)
-    const opened = await apds.open(msg)
+    const inspected = await apds.inspectRecord(msg)
+    const opened = inspected?.opened
     if (opened) {
       const content = await apds.get(opened.substring(13))
       if (!content) {

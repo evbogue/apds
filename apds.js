@@ -24,21 +24,12 @@ const verifyEntry = async (hash) => {
   try {
     const sig = await apds.get(hash)
     if (!sig) { return null }
-    const sigHash = await apds.hash(sig)
-    if (sigHash !== hash) {
-      console.warn('hashlog integrity: sig hash mismatch', hash)
-      await db.rm(hash)
-      return null
-    }
-    const opened = await apds.open(sig)
-    if (!opened || opened.length < 14) {
-      console.warn('hashlog integrity: open failed', hash)
-      await db.rm(hash)
-      return null
-    }
+    const inspected = await apds.inspectRecord(sig, hash)
+    if (!inspected) return null
+    const { opened } = inspected
     const contentHash = opened.substring(13)
     const text = await apds.get(contentHash)
-    if (text) {
+    if (text !== undefined) {
       const contentSig = await apds.hash(text)
       if (contentSig !== contentHash) {
         console.warn('hashlog integrity: content hash mismatch', hash)
@@ -57,7 +48,7 @@ const fillContent = async (entry) => {
   try {
     const contentHash = entry.opened.substring(13)
     const text = await apds.get(contentHash)
-    if (!text) { return entry }
+    if (text === undefined) { return entry }
     const contentSig = await apds.hash(text)
     if (contentSig !== contentHash) {
       console.warn('hashlog integrity: content hash mismatch', entry.hash)
@@ -71,8 +62,7 @@ const fillContent = async (entry) => {
 const rebuildOpenedLog = async () => {
   const startedAt = revision
   const hashes = [...hashLog]
-  const live = new Set(hashes)
-  const newArray = []
+    const newArray = []
 
   await Promise.all(hashes.map(async (hash) => {
     let entry = verified.get(hash)
@@ -240,6 +230,28 @@ apds.open = async (msg) => {
   }
 }
 
+// Cache only verified immutable signatures, with a fixed bound. Sharing the
+// in-flight promise prevents duplicate verification by concurrent callers.
+const signatureChecks = new Map()
+const maxSignatureChecks = 2048
+apds.inspectRecord = async (signature, expectedId) => {
+  if (typeof signature !== 'string' ||
+      !/^[A-Za-z0-9+/]{43}=[A-Za-z0-9+/]{162}==$/.test(signature)) return null
+  let pending = signatureChecks.get(signature)
+  if (!pending) {
+    pending = (async () => {
+      const opened = await apds.open(signature)
+      if (typeof opened !== 'string' || !/^\d{13}[A-Za-z0-9+/]{43}=$/.test(opened)) return null
+      return Object.freeze({ id: await apds.hash(signature), opened })
+    })()
+    signatureChecks.set(signature, pending)
+    if (signatureChecks.size > maxSignatureChecks) signatureChecks.delete(signatureChecks.keys().next().value)
+  }
+  const result = await pending
+  if (!result && signatureChecks.get(signature) === pending) signatureChecks.delete(signature)
+  return result && (expectedId === undefined || result.id === expectedId) ? result : null
+}
+
 import { yaml } from './lib/yaml.js'
 
 apds.parseYaml = async (doc) => {
@@ -317,8 +329,9 @@ apds.rm = async (key) => {
 }
 
 apds.add = async (msg) => {
-  const opened = await apds.open(msg)
-  if (opened) {
+  const inspected = await apds.inspectRecord(msg)
+  if (inspected) {
+    const { opened } = inspected
     const hash = await apds.make(msg)
     const contentHash = opened.substring(13)
     let text = await apds.get(contentHash)

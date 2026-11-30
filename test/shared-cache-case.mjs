@@ -1,6 +1,8 @@
 import { apds } from '../apds.js'
 import { an } from '../lib/an.js'
 import { partitionStore } from '../lib/partition-store.js'
+import nacl from '../lib/nacl-fast-es.js'
+import { decode, encode } from '../lib/base64.js'
 
 const check = (value, message) => { if (!value) throw Error(message) }
 
@@ -28,6 +30,17 @@ const body = 'shared verified body'
 const digest = await apds.hash(body)
 const sig1 = await an.sign(digest, first)
 const sig2 = await an.sign(digest, second)
+let checks = 0
+const originalOpen = apds.open
+apds.open = async value => { checks++; return originalOpen(value) }
+const [inspection, repeated] = await Promise.all([apds.inspectRecord(sig1), apds.inspectRecord(sig1)])
+check(inspection?.opened === repeated?.opened && checks === 1, 'signature verified more than once')
+check(await apds.inspectRecord(sig1, await apds.hash('not its signature')) === null, 'wrong record ID accepted')
+const malformed = first.substring(0, 44) + encode(nacl.sign(new TextEncoder().encode('x'.repeat(57)), decode(first.substring(44))))
+check(await apds.inspectRecord(malformed) === null, 'invalid signed envelope accepted')
+const altered = sig2.slice(0, -4) + 'AA=='
+check(await apds.inspectRecord(altered) === null, 'invalid signature accepted')
+apds.open = originalOpen
 
 // A stored value under the right key must still match its digest.
 data.set(digest, 'wrong body')
