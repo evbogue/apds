@@ -17,6 +17,25 @@ let revision = 0
 // verified once never needs re-verifying; rebuilds only verify new
 // entries and fill in content that arrived after its signature.
 const verified = new Map()
+// Body digest -> verified records still waiting for that body.
+const pendingBodies = new Map()
+let mutationQueue = Promise.resolve()
+const serialize = action => {
+  const result = mutationQueue.then(action)
+  mutationQueue = result.catch(() => {})
+  return result
+}
+const rememberPending = entry => {
+  if (entry.text !== undefined) return
+  const digest = entry.opened.substring(13)
+  let records = pendingBodies.get(digest)
+  if (!records) pendingBodies.set(digest, records = new Set())
+  records.add(entry)
+}
+const reindexPending = () => {
+  pendingBodies.clear()
+  for (const entry of verified.values()) rememberPending(entry)
+}
 
 export const apds = {}
 
@@ -28,13 +47,13 @@ const verifyEntry = async (hash) => {
     if (!inspected) return null
     const { opened } = inspected
     const contentHash = opened.substring(13)
-    const text = await apds.get(contentHash)
+    let text = await apds.get(contentHash)
     if (text !== undefined) {
       const contentSig = await apds.hash(text)
       if (contentSig !== contentHash) {
         console.warn('hashlog integrity: content hash mismatch', hash)
         await db.rm(contentHash)
-        return null
+        text = undefined
       }
     }
     return { hash, sig, author: sig.substring(0, 44), opened, text, ts: opened.substring(0, 13) }
@@ -53,7 +72,7 @@ const fillContent = async (entry) => {
     if (contentSig !== contentHash) {
       console.warn('hashlog integrity: content hash mismatch', entry.hash)
       await db.rm(contentHash)
-      return null
+      return entry
     }
     return { ...entry, text }
   } catch (err) { return entry }
@@ -62,7 +81,7 @@ const fillContent = async (entry) => {
 const rebuildOpenedLog = async () => {
   const startedAt = revision
   const hashes = [...hashLog]
-    const newArray = []
+  const newArray = []
 
   await Promise.all(hashes.map(async (hash) => {
     let entry = verified.get(hash)
@@ -85,17 +104,16 @@ const rebuildOpenedLog = async () => {
   if (revision !== startedAt) return
   verified.clear()
   for (const entry of newArray) verified.set(entry.hash, entry)
+  reindexPending()
   hashLog = newLog
   openedLog = newArray
   newMessages = true
   sort = false
 }
 
-apds.ensureOpenLog = async () => {
-  if (sort) {
-    await rebuildOpenedLog()
-  }
-}
+apds.ensureOpenLog = () => serialize(async () => {
+  if (sort) await rebuildOpenedLog()
+})
 
 apds.start = async (appId, store, privateStore) => {
   if (store) db = store
@@ -167,7 +185,7 @@ apds.start = async (appId, store, privateStore) => {
   
   setInterval(async () => {
     if (sort) {
-      await rebuildOpenedLog()
+      await apds.ensureOpenLog()
     }
   }, 20000)
 }
@@ -296,15 +314,20 @@ apds.compose = async (content, prev) => {
   } 
 }
 
-apds.make = async (data) => {
+const storeContent = async (data) => {
   const hash = await apds.hash(data)
-
   await db.put(hash, data)
   revision++
-  sort = true
-
+  const waiting = pendingBodies.get(hash)
+  if (waiting) {
+    for (const entry of waiting) entry.text = data
+    pendingBodies.delete(hash)
+    newMessages = true
+  }
   return hash
 }
+
+apds.make = data => serialize(() => storeContent(data))
 
 apds.get = async (hash) => {
   const blob = await db.get(hash)
@@ -328,11 +351,11 @@ apds.rm = async (key) => {
   await db.rm(key)
 }
 
-apds.add = async (msg) => {
+apds.add = msg => serialize(async () => {
   const inspected = await apds.inspectRecord(msg)
   if (inspected) {
     const { opened } = inspected
-    const hash = await apds.make(msg)
+    const hash = await storeContent(msg)
     const contentHash = opened.substring(13)
     let text = await apds.get(contentHash)
     if (text !== undefined && await apds.hash(text) !== contentHash) {
@@ -352,15 +375,16 @@ apds.add = async (msg) => {
       obj.ts = obj.opened.substring(0, 13)
       openedLog.push(obj)
       verified.set(hash, obj)
+      rememberPending(obj)
       newMessages = true
       if (db.flushOnAdd) await db.put('hashlog', JSON.stringify(hashLog))
       sort = true
       return true
     }
   }
-}
+})
 
-apds.purgeAuthor = async (author) => {
+apds.purgeAuthor = author => serialize(async () => {
   if (!author || author.length !== 44) {
     return { removed: 0, blobs: 0 }
   }
@@ -406,7 +430,12 @@ apds.purgeAuthor = async (author) => {
     hashLog = hashLog.filter(hash => !hashesToRemove.has(hash))
     openedLog = openedLog.filter(msg => msg.author !== author).map(msg =>
       blobsToRemove.has(msg.opened?.substring(13)) ? { ...msg, text: undefined } : msg)
+    const previouslyVerified = new Set(verified.keys())
     verified.clear()
+    for (const entry of openedLog) {
+      if (previouslyVerified.has(entry.hash)) verified.set(entry.hash, entry)
+    }
+    reindexPending()
     newMessages = true
     sort = true
     await db.put('hashlog', JSON.stringify(hashLog))
@@ -414,7 +443,7 @@ apds.purgeAuthor = async (author) => {
   }
 
   return { removed: hashesToRemove.size, blobs: blobsToRemove.size }
-}
+})
 
 apds.getHashLog = async () => { return hashLog }
 

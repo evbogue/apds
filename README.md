@@ -121,4 +121,9 @@ over a normal APDS gossip connection.
   Wiredove records its public URL metadata with `PUT /andfs/media/<hash>`
   after writing the file. `GET /andfs/media/<hash>` reads that metadata.
 
+Verified signatures can arrive before their bodies. APDS keeps them pending by
+body digest and attaches the body when its matching bytes arrive. Pending
+signatures remain available through legacy gossip; `/records` lists only
+complete records. Duplicate deliveries do not add duplicate records.
+
 Keep private data outside these public record and block interfaces.
