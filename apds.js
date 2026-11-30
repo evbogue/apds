@@ -11,51 +11,93 @@ let newMessages = false
 let sort = true
 let revision = 0
 
+// Entries whose signatures have already been verified, keyed by sig hash.
+// A stored record is immutable under its content hash, so a signature
+// verified once never needs re-verifying; rebuilds only verify new
+// entries and fill in content that arrived after its signature.
+const verified = new Map()
+
 export const apds = {}
+
+const verifyEntry = async (hash) => {
+  try {
+    const sig = await apds.get(hash)
+    if (!sig) { return null }
+    const sigHash = await apds.hash(sig)
+    if (sigHash !== hash) {
+      console.warn('hashlog integrity: sig hash mismatch', hash)
+      await db.rm(hash)
+      return null
+    }
+    const opened = await apds.open(sig)
+    if (!opened || opened.length < 14) {
+      console.warn('hashlog integrity: open failed', hash)
+      await db.rm(hash)
+      return null
+    }
+    const contentHash = opened.substring(13)
+    const text = await apds.get(contentHash)
+    if (text) {
+      const contentSig = await apds.hash(text)
+      if (contentSig !== contentHash) {
+        console.warn('hashlog integrity: content hash mismatch', hash)
+        await db.rm(contentHash)
+        return null
+      }
+    }
+    return { hash, sig, author: sig.substring(0, 44), opened, text, ts: opened.substring(0, 13) }
+  } catch (err) { /* ignore per-entry */ return null }
+}
+
+// Fill in content for an entry whose signature arrived before its
+// content. The signature itself was already verified; only the content
+// lookup and its hash check are repeated.
+const fillContent = async (entry) => {
+  try {
+    const contentHash = entry.opened.substring(13)
+    const text = await apds.get(contentHash)
+    if (!text) { return entry }
+    const contentSig = await apds.hash(text)
+    if (contentSig !== contentHash) {
+      console.warn('hashlog integrity: content hash mismatch', entry.hash)
+      await db.rm(contentHash)
+      return null
+    }
+    entry.text = text
+    return entry
+  } catch (err) { return entry }
+}
 
 const rebuildOpenedLog = async () => {
   const startedAt = revision
+  const hashes = [...hashLog]
+  const live = new Set(hashes)
   const newArray = []
 
-  await Promise.all(hashLog.map(async (hash) => {
-    try {
-      const obj = {
-        hash,
-        sig: await apds.get(hash)
+  await Promise.all(hashes.map(async (hash) => {
+    let entry = verified.get(hash)
+    if (entry) {
+      if (entry.text === undefined) {
+        entry = await fillContent(entry)
+        if (!entry) { verified.delete(hash); return }
       }
-      if (!obj.sig) { return }
-      const sigHash = await apds.hash(obj.sig)
-      if (sigHash !== hash) {
-        console.warn('hashlog integrity: sig hash mismatch', hash)
-        await db.rm(hash)
-        return
-      }
-      obj.author = obj.sig.substring(0, 44)
-      obj.opened = await apds.open(obj.sig)
-      if (!obj.opened || obj.opened.length < 14) {
-        console.warn('hashlog integrity: open failed', hash)
-        await db.rm(hash)
-        return
-      }
-      const contentHash = obj.opened.substring(13)
-      obj.text = await apds.get(contentHash)
-      if (obj.text) {
-        const contentSig = await apds.hash(obj.text)
-        if (contentSig !== contentHash) {
-          console.warn('hashlog integrity: content hash mismatch', hash)
-          await db.rm(contentHash)
-          return
-        }
-      }
-      obj.ts = obj.opened.substring(0, 13)
-      newArray.push(obj)
-    } catch (err) { /* ignore per-entry */ }
+    } else {
+      entry = await verifyEntry(hash)
+      if (!entry) { return }
+      verified.set(hash, entry)
+    }
+    newArray.push(entry)
   }))
 
-  await newArray.sort((a, b) => a.ts - b.ts)
+  // Drop cached entries for hashes that left the log (e.g. purgeAuthor).
+  for (const hash of verified.keys()) {
+    if (!live.has(hash)) { verified.delete(hash) }
+  }
+
+  newArray.sort((a, b) => a.ts - b.ts)
 
   const newLog = []
-  await newArray.forEach(msg => {
+  newArray.forEach(msg => {
     newLog.push(msg.hash)
   })
 
@@ -278,6 +320,7 @@ apds.add = async (msg) => {
       obj.text = text
       obj.ts = obj.opened.substring(0, 13)
       openedLog.push(obj)
+      verified.set(hash, obj)
       newMessages = true
       if (db.flushOnAdd) await db.put('hashlog', JSON.stringify(hashLog))
       sort = true
@@ -328,6 +371,7 @@ apds.purgeAuthor = async (author) => {
     revision++
     hashLog = hashLog.filter(hash => !hashesToRemove.has(hash))
     openedLog = openedLog.filter(msg => msg.author !== author)
+    for (const hash of hashesToRemove) { verified.delete(hash) }
     newMessages = true
     sort = false
     await db.put('hashlog', JSON.stringify(hashLog))

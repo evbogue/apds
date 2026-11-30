@@ -1,5 +1,13 @@
 # Relay health investigation — APDS relays intermittently hang
 
+**Fixed 2026-11-29 (see "Reproduction" below): the opened-log rebuild is
+now incremental — verified signatures are cached and only new entries are
+verified, so polls stay flat (13–87ms at ~1,000 sigs, 0 failures on the
+full export) instead of growing linearly. Overlong store keys are treated
+as absent instead of 500ing. Fix + regression test in `apds.js`,
+`lib/relay-node-store.mjs`, `test/relay-rebuild.mjs`. Pushed, not live:
+the production relays still run the old code and need a redeploy.**
+
 ## Symptom
 
 All three public APDS relay vhosts — `apds.anproto.com`, `apds.wiredove.net`,

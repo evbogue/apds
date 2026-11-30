@@ -5,7 +5,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test test/relay-interop.mjs"
+    "test": "node --test test/relay-interop.mjs test/relay-rebuild.mjs"
   },
   "dependencies": {
     "ws": "8.21.0"

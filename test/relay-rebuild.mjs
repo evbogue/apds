@@ -1,0 +1,146 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { an } from '../lib/an.js'
+
+async function waitFor(check, description) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const result = await check()
+    if (result) return result
+    await delay(50)
+  }
+  assert.fail(description)
+}
+
+async function launch(t, env) {
+  const child = spawn(process.execPath, ['serve-node.mjs'], { env })
+  let output = ''
+  let failure
+  const stop = () => new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null || failure) return resolve()
+    child.once('exit', resolve)
+    child.kill('SIGTERM')
+  })
+  t.after(stop)
+  child.on('error', error => { failure = error })
+  child.stdout.on('data', text => { output += text })
+  child.stderr.on('data', text => { output += text })
+  const { port, publicKey } = await waitFor(() => {
+    if (failure) throw failure
+    if (child.exitCode !== null) assert.fail(output)
+    const port = output.match(/listening on (?:http:\/\/)?127\.0\.0\.1:(\d+)/i)?.[1]
+    const publicKey = output.match(/pubkey: (\S+)/)?.[1]
+    return port && publicKey && { port, publicKey }
+  }, 'node relay did not start')
+  return { http: `http://127.0.0.1:${port}`, publicKey, stop }
+}
+
+async function record(keypair, label) {
+  const body = label
+  const hash = await an.hash(body)
+  return { body, hash, signature: await an.sign(hash, keypair) }
+}
+
+async function publish(relay, messages, concurrency = 5) {
+  const queue = [...messages]
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (queue.length) {
+      const body = queue.shift()
+      const response = await fetch(relay.http + '/gossip', { method: 'POST', body })
+      assert.equal(response.status, 200, body.slice(0, 80))
+      await response.json()
+    }
+  })
+  await Promise.all(workers)
+}
+
+async function timedPoll(relay, limit = 1000) {
+  const start = Date.now()
+  const response = await fetch(`${relay.http}/gossip/poll?since=0&limit=${limit}`)
+  assert.equal(response.status, 200)
+  const { messages } = await response.json()
+  return { ms: Date.now() - start, messages }
+}
+
+test('polls stay fast as signed records accumulate (incremental rebuild)', { timeout: 120000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-rebuild-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = {
+    ...process.env,
+    APDS_DATA_DIR: directory,
+    APDS_HOST: '127.0.0.1',
+    APDS_PORT: '0',
+    APDS_NAMESPACE: 'apds-rebuild-' + randomUUID(),
+    APDS_PEER: '',
+    APDS_GIT_REPOS: ''
+  }
+  let relay = await launch(t, env)
+  const keypair = await an.gen()
+  const first = []
+  for (let i = 0; i < 150; i++) first.push(await record(keypair, 'rebuild record ' + i))
+  await publish(relay, first.map(r => r.body))
+  await publish(relay, first.map(r => r.signature))
+  const poll1 = await timedPoll(relay)
+  assert.ok(poll1.messages.length >= 300, `first poll returned ${poll1.messages.length} messages`)
+  for (const r of first) {
+    assert.ok(poll1.messages.includes(r.signature), 'first poll missing signature ' + r.hash)
+    assert.ok(poll1.messages.includes(r.body), 'first poll missing body ' + r.hash)
+  }
+
+  const second = []
+  for (let i = 150; i < 300; i++) second.push(await record(keypair, 'rebuild record ' + i))
+  await publish(relay, second.map(r => r.body))
+  await publish(relay, second.map(r => r.signature))
+  const poll2 = await timedPoll(relay)
+  assert.ok(poll2.messages.length >= 600, `second poll returned ${poll2.messages.length} messages`)
+  // Before the incremental rebuild, a poll at 300 sigs took ~5s and grew
+  // linearly with the record count; it must stay flat now.
+  assert.ok(poll2.ms < 2000, `second poll took ${poll2.ms}ms`)
+  assert.ok(poll2.ms < poll1.ms * 2 + 500, `second poll (${poll2.ms}ms) grew vs first (${poll1.ms}ms)`)
+
+  // A signature that arrives before its content appears sig-only, then
+  // gains its content once the content arrives (no re-verification).
+  const late = await record(keypair, 'late content record')
+  await publish(relay, [late.signature])
+  const poll3 = await timedPoll(relay)
+  assert.ok(poll3.messages.includes(late.signature), 'sig-only record missing from poll')
+  assert.ok(!poll3.messages.includes(late.body), 'content present before it was published')
+  await publish(relay, [late.body])
+  const poll4 = await timedPoll(relay)
+  assert.ok(poll4.messages.includes(late.signature), 'late record sig missing after content arrived')
+  assert.ok(poll4.messages.includes(late.body), 'late record content missing after publish')
+
+  // A malformed `previous` (far longer than a 44-char hash) must not 500:
+  // the file-backed store treats overlong keys as absent.
+  const badPrevious = '---\nprevious: ' + 'x'.repeat(300) + '\n---\nbad previous body'
+  const bad = await fetch(relay.http + '/gossip', { method: 'POST', body: badPrevious })
+  assert.equal(bad.status, 200, 'overlong previous returned ' + bad.status)
+  await bad.json()
+  // Unsigned content never appears in the poll (only signed records do),
+  // but it must be stored and retrievable by hash.
+  const badHash = await an.hash(badPrevious)
+  const badBlob = await fetch(relay.http + '/blobs/' + encodeURIComponent(badHash))
+  assert.equal(badBlob.status, 200, 'malformed-previous content not stored')
+  assert.equal(await badBlob.text(), badPrevious)
+  const poll5 = await timedPoll(relay)
+  assert.ok(poll5.messages.length >= 600, 'relay stopped answering polls')
+
+  // Restart: the cold rebuild re-verifies everything once, then polls
+  // are fast again and every record survives.
+  await relay.stop()
+  relay = await launch(t, env)
+  const cold = await timedPoll(relay)
+  assert.ok(cold.ms < 20000, `cold poll after restart took ${cold.ms}ms`)
+  for (const r of [...first, ...second, late]) {
+    assert.ok(cold.messages.includes(r.signature), 'restart poll missing signature ' + r.hash)
+    assert.ok(cold.messages.includes(r.body), 'restart poll missing body ' + r.hash)
+  }
+  const warm = await timedPoll(relay)
+  assert.ok(warm.ms < 2000, `warm poll after restart took ${warm.ms}ms`)
+  await relay.stop()
+})
