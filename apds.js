@@ -63,8 +63,7 @@ const fillContent = async (entry) => {
       await db.rm(contentHash)
       return null
     }
-    entry.text = text
-    return entry
+    return { ...entry, text }
   } catch (err) { return entry }
 }
 
@@ -79,30 +78,22 @@ const rebuildOpenedLog = async () => {
     if (entry) {
       if (entry.text === undefined) {
         entry = await fillContent(entry)
-        if (!entry) { verified.delete(hash); return }
+        if (!entry) { return }
       }
     } else {
       entry = await verifyEntry(hash)
       if (!entry) { return }
-      verified.set(hash, entry)
     }
     newArray.push(entry)
   }))
 
-  // Drop cached entries for hashes that left the log (e.g. purgeAuthor).
-  for (const hash of verified.keys()) {
-    if (!live.has(hash)) { verified.delete(hash) }
-  }
-
   newArray.sort((a, b) => a.ts - b.ts)
+  const newLog = newArray.map(msg => msg.hash)
 
-  const newLog = []
-  newArray.forEach(msg => {
-    newLog.push(msg.hash)
-  })
-
-  // A write may have arrived while this rebuild was reading the store.
+  // Never publish results from a rebuild that raced a write or purge.
   if (revision !== startedAt) return
+  verified.clear()
+  for (const entry of newArray) verified.set(entry.hash, entry)
   hashLog = newLog
   openedLog = newArray
   newMessages = true
@@ -307,7 +298,12 @@ apds.add = async (msg) => {
   const opened = await apds.open(msg)
   if (opened) {
     const hash = await apds.make(msg)
-    const text = await apds.get(opened.substring(13))
+    const contentHash = opened.substring(13)
+    let text = await apds.get(contentHash)
+    if (text !== undefined && await apds.hash(text) !== contentHash) {
+      await db.rm(contentHash)
+      text = undefined
+    }
     if (!hashLog.includes(hash)) {
       hashLog.push(hash)
       revision++
@@ -360,6 +356,9 @@ apds.purgeAuthor = async (author) => {
     }
   }
 
+  // Invalidate all cached references, including records by other authors.
+  // Shared bodies are removed and surviving signatures become pending.
+  revision++
   for (const hash of blobsToRemove) {
     await db.rm(hash)
   }
@@ -370,10 +369,11 @@ apds.purgeAuthor = async (author) => {
   if (hashesToRemove.size) {
     revision++
     hashLog = hashLog.filter(hash => !hashesToRemove.has(hash))
-    openedLog = openedLog.filter(msg => msg.author !== author)
-    for (const hash of hashesToRemove) { verified.delete(hash) }
+    openedLog = openedLog.filter(msg => msg.author !== author).map(msg =>
+      blobsToRemove.has(msg.opened?.substring(13)) ? { ...msg, text: undefined } : msg)
+    verified.clear()
     newMessages = true
-    sort = false
+    sort = true
     await db.put('hashlog', JSON.stringify(hashLog))
     await db.put('openedlog', JSON.stringify(openedLog))
   }
