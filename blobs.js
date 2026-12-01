@@ -70,6 +70,9 @@ export const handleBlobRequest = async (urlString, { get, basePath = '/blobs' } 
   if (segment.includes('/')) { return null }
   try { hash = decodeURIComponent(segment) } catch { return null }
   if (!isBlobHash(hash)) {
+    // A 43-character base64url hash is an AndFS block, not a legacy blob:
+    // let another handler serve it instead of rejecting it here.
+    if (/^[A-Za-z0-9_-]{43}$/.test(hash)) return null
     return { status: 400, headers: { 'content-type': 'text/plain' }, body: 'bad blob hash' }
   }
   let blob

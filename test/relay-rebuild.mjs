@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -142,5 +142,43 @@ test('polls stay fast as signed records accumulate (incremental rebuild)', { tim
   }
   const warm = await timedPoll(relay)
   assert.ok(warm.ms < 2000, `warm poll after restart took ${warm.ms}ms`)
+  await relay.stop()
+})
+
+test('AndFS blocks are served at /blobs/<43-char> as well as /andfs/blocks/', { timeout: 60000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-blobs-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = {
+    ...process.env,
+    APDS_DATA_DIR: directory,
+    APDS_HOST: '127.0.0.1',
+    APDS_PORT: '0',
+    APDS_NAMESPACE: 'apds-blobs-' + randomUUID(),
+    APDS_PEER: '',
+    APDS_GIT_REPOS: ''
+  }
+  const relay = await launch(t, env)
+  const bytes = Buffer.from('andfs blobs alias fixture')
+  const hash = createHash('sha256').update(bytes).digest('base64url')
+  assert.equal(hash.length, 43)
+  const put = await fetch(`${relay.http}/andfs/blocks/${hash}`, { method: 'PUT', body: bytes })
+  assert.equal(put.status, 201, 'PUT block returned ' + put.status)
+  const direct = await fetch(`${relay.http}/andfs/blocks/${hash}`)
+  assert.equal(direct.status, 200)
+  assert.deepEqual(new Uint8Array(await direct.arrayBuffer()), new Uint8Array(bytes))
+  const alias = await fetch(`${relay.http}/blobs/${hash}`)
+  assert.equal(alias.status, 200, 'GET /blobs/<43-char> returned ' + alias.status)
+  assert.deepEqual(new Uint8Array(await alias.arrayBuffer()), new Uint8Array(bytes))
+  const head = await fetch(`${relay.http}/blobs/${hash}`, { method: 'HEAD' })
+  assert.equal(head.status, 200)
+  // A missing AndFS block 404s instead of 400ing.
+  const missingHash = createHash('sha256').update('not stored').digest('base64url')
+  const missing = await fetch(`${relay.http}/blobs/${missingHash}`)
+  assert.equal(missing.status, 404, 'missing AndFS block returned ' + missing.status)
+  // Legacy 44-char blobs are untouched: missing ones still 404, garbage still 400.
+  const legacyMissing = await fetch(`${relay.http}/blobs/${encodeURIComponent(await an.hash('not stored'))}`)
+  assert.equal(legacyMissing.status, 404)
+  const garbage = await fetch(`${relay.http}/blobs/not-a-hash`)
+  assert.equal(garbage.status, 400, 'garbage blob hash returned ' + garbage.status)
   await relay.stop()
 })
