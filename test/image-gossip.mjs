@@ -1,0 +1,35 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createGitGossip } from '../lib/git-gossip.mjs'
+import { openDirectoryStore } from '../lib/durable-node.mjs'
+import { openAndfsBlocks } from '../lib/andfs-blocks.mjs'
+
+test('offline or corrupt peers leave images pending without storing bad blocks', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-image-invalid-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = createHash('sha256').update('expected manifest').digest('base64url')
+  const apds = {
+    ensureOpenLog: async () => {},
+    query: async () => [{ hash: 'record-id', author: Buffer.alloc(32).toString('base64'), text: 'fixture' }],
+    parseYaml: async () => ({ body: `![test](/#${id})` }),
+  }
+  const blocks = openAndfsBlocks(dir)
+  let metadataWrites = 0
+  const gossip = createGitGossip({ apds, blocks, repositories: [],
+    media: async () => { metadataWrites++; return new Response(null, { status: 201 }) },
+    imageJobs: openDirectoryStore(join(dir, 'image-jobs')) })
+  await gossip.scanImages(new Set())
+  assert.equal(gossip.imageStatus().pending, 1)
+  const peer = { readyState: 1, send(frame) {
+    const hash = Buffer.from(frame).toString('ascii', 6, 49)
+    queueMicrotask(() => void gossip.receive(Buffer.concat([Buffer.from('AFS1BK' + hash), Buffer.from('corrupt')]), peer))
+  } }
+  await gossip.scanImages(new Set([peer]))
+  assert.equal(gossip.imageStatus().retrying, 1)
+  assert.equal((await blocks(new Request('http://localhost/andfs/blocks/' + id), false)).status, 404)
+  assert.equal(metadataWrites, 0)
+})
