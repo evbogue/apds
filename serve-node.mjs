@@ -13,6 +13,7 @@ import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
 import { openMediaMetadata } from './lib/media-metadata.mjs'
 import { openRecordInventory } from './lib/record-inventory.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
+import { openDirectoryStore } from './lib/durable-node.mjs'
 
 const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
 if (!APDS_DATA_DIR) throw new Error('Set APDS_DATA_DIR to a private relay data directory')
@@ -49,7 +50,8 @@ const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
 const media = openMediaMetadata(APDS_DATA_DIR, andfsBlocks)
 const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
-const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories })
+const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories, media,
+  imageJobs: openDirectoryStore(join(APDS_DATA_DIR, 'image-reconciliation')) })
 const store = openRelayStore(APDS_DATA_DIR)
 const privateStore = openRelayStore(join(APDS_DATA_DIR, 'private-v1'))
 const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip })
@@ -70,7 +72,9 @@ const server = createServer(async (incoming, outgoing) => {
     const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
     const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(incoming.headers.host ?? '')
     const localWrite = local && localHost
-    const response = await andfsBlocks(request, localWrite) ?? await media(request, localWrite)
+    const status = url.pathname === '/andfs/images/status' && request.method === 'GET' && localWrite
+      ? Response.json(gitGossip.imageStatus(), { headers: { 'cache-control': 'no-store' } }) : null
+    const response = status ?? await andfsBlocks(request, localWrite) ?? await media(request, localWrite)
       ?? await records(request, localWrite) ?? await relay.handle(request)
     outgoing.writeHead(response.status, Object.fromEntries(response.headers))
     if (response.body && incoming.method !== 'HEAD') {

@@ -64,6 +64,9 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
   const gitTimer = gitGossip && setInterval(() => {
     gitGossip.scan(sockets).catch(error => console.error('[git gossip] scan failed', error))
   }, 3000)
+  const imageTimer = gitGossip && setInterval(() => {
+    gitGossip.scanImages(sockets).catch(error => console.error('[image gossip] scan failed', error))
+  }, 5000)
 
   const apdsbot = (ws) => {
     sockets.add(ws)
@@ -313,7 +316,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     if (newContent) broadcast(content)
     if (added) broadcast(signature)
   }
-  return { handle, publishRecord, attachSocket: apdsbot, stop() { clearInterval(gitTimer); gossipQueue.stop() } }
+  return { handle, publishRecord, attachSocket: apdsbot, stop() { clearInterval(gitTimer); clearInterval(imageTimer); gossipQueue.stop() } }
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.

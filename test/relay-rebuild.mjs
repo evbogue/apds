@@ -182,3 +182,42 @@ test('AndFS blocks are served at /blobs/<43-char> as well as /andfs/blocks/', { 
   assert.equal(garbage.status, 400, 'garbage blob hash returned ' + garbage.status)
   await relay.stop()
 })
+
+test('image reconciliation survives restart and stores verified blocks and metadata', { timeout: 45000 }, async t => {
+  const firstDir = await mkdtemp(join(tmpdir(), 'apds-image-a-'))
+  const secondDir = await mkdtemp(join(tmpdir(), 'apds-image-b-'))
+  t.after(() => Promise.all([firstDir, secondDir].map(dir => rm(dir, { recursive: true, force: true }))))
+  const env = dir => ({ ...process.env, APDS_DATA_DIR: dir, APDS_HOST: '127.0.0.1', APDS_PORT: '0',
+    APDS_NAMESPACE: 'apds-image-' + randomUUID(), APDS_PEER: '', APDS_GIT_REPOS: '' })
+  const a = await launch(t, env(firstDir))
+  const secondEnv = { ...env(secondDir), APDS_PEER: a.http.replace('http:', 'ws:') }
+  let b = await launch(t, secondEnv)
+  const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
+  const digest = value => createHash('sha256').update(value).digest('base64url')
+  const chunk = digest(bytes)
+  const manifest = Buffer.from(JSON.stringify({ andfs: 1, size: bytes.length, chunkSize: 262144, chunks: [chunk] }))
+  const id = digest(manifest)
+  const signed = await record(await an.gen(), `---\n---\n![fixture](/#${id})`)
+  await publish(b, [signed.body, signed.signature], 1)
+  async function status() { return (await fetch(b.http + '/andfs/images/status')).json() }
+  for (let i = 0; i < 200 && !(await status()).pending; i++) await delay(50)
+  assert.equal((await status()).pending, 1)
+  await b.stop()
+  assert.equal((await fetch(`${a.http}/andfs/blocks/${chunk}`, { method: 'PUT', body: 'corrupted' })).status, 422)
+  for (const [hash, body] of [[id, manifest], [chunk, bytes]]) {
+    assert.equal((await fetch(`${a.http}/andfs/blocks/${hash}`, { method: 'PUT', body })).status, 201)
+  }
+  b = await launch(t, secondEnv)
+  let complete = false
+  for (let i = 0; i < 400; i++) {
+    if ((await status()).complete === 1) { complete = true; break }
+    await delay(50)
+  }
+  assert.ok(complete, 'image did not reconcile after restart')
+  const block = await fetch(`${b.http}/andfs/blocks/${chunk}`)
+  assert.deepEqual(Buffer.from(await block.arrayBuffer()), bytes)
+  const metadata = await (await fetch(`${b.http}/andfs/media/${id}`)).json()
+  assert.equal(metadata.mime, 'image/png')
+  assert.equal(metadata.media_size, bytes.length)
+  assert.equal((await status()).pending, 0)
+})

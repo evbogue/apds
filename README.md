@@ -121,6 +121,19 @@ over a normal APDS gossip connection.
   Wiredove records its public URL metadata with `PUT /andfs/media/<hash>`
   after writing the file. `GET /andfs/media/<hash>` reads that metadata.
 
+Node relays also reconcile AndFS images referenced by verified records in
+Markdown bodies and profile `image` / `image_original` fields. They request
+missing blocks from connected APDS peers, verify each hash and length, and
+write local image metadata only after all blocks are present. The durable
+queue resumes after restart; unavailable images are retried, and completed
+images are periodically rechecked. This does not transfer legacy APDS image
+blobs or audio/video attachments. Image reconciliation accepts PNG, JPEG,
+GIF and WebP, limits each image to 32 MiB, reserves at most 512 MiB for queued
+and completed images, and tracks at most 4096 distinct images. Existing
+non-replication storage is outside that budget. Inspect the local-only
+`GET /andfs/images/status` for pending, retrying, complete, reserved and
+verified byte counts. These are local observations, not a peer-wide receipt.
+
 Verified signatures can arrive before their bodies. APDS keeps them pending by
 body digest and attaches the body when its matching bytes arrive. Pending
 signatures remain available through legacy gossip; `/records` lists only
