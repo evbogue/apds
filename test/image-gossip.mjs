@@ -33,3 +33,20 @@ test('offline or corrupt peers leave images pending without storing bad blocks',
   assert.equal((await blocks(new Request('http://localhost/andfs/blocks/' + id), false)).status, 404)
   assert.equal(metadataWrites, 0)
 })
+
+test('a stalled Git scan does not prevent image discovery', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-image-scheduling-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = createHash('sha256').update('image').digest('base64url')
+  let calls = 0
+  const apds = {
+    ensureOpenLog: () => ++calls === 1 ? new Promise(() => {}) : Promise.resolve(),
+    query: async () => [{ hash: 'record', author: Buffer.alloc(32).toString('base64'), text: 'fixture' }],
+    parseYaml: async () => ({ body: `![test](/#${id})` }),
+  }
+  const gossip = createGitGossip({ apds, blocks: openAndfsBlocks(dir), repositories: ['A'.repeat(43)],
+    media: async () => new Response(null), imageJobs: openDirectoryStore(join(dir, 'jobs')) })
+  void gossip.scan(new Set([{ readyState: 1 }]))
+  await gossip.scanImages(new Set())
+  assert.equal(gossip.imageStatus().pending, 1)
+})
