@@ -447,6 +447,8 @@ apds.purgeAuthor = author => serialize(async () => {
 
 apds.getHashLog = async () => { return hashLog }
 
+apds.getRecordRevision = () => revision
+
 apds.getOpenedLog = async () => { return openedLog }
 
 apds.query = async (query) => {
