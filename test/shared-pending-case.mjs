@@ -53,4 +53,24 @@ await apds.add(emptySig)
 await apds.make('')
 check((await apds.query()).some(record => record.sig === emptySig && record.text === ''), 'empty body did not attach')
 check((await inventoryPage()).records.length === 3, 'empty complete body missing from inventory')
+const disconnectedAuthor = await an.gen()
+const disconnected = []
+for (let index = 0; index < 17; index++) {
+  const digest = await apds.make('Disconnected tip ' + index)
+  const signature = await an.sign(digest, disconnectedAuthor)
+  await apds.add(signature)
+  disconnected.push(await an.hash(signature))
+}
+async function authorTips(after) {
+  const params = new URLSearchParams({ author: disconnectedAuthor.slice(0, 44) })
+  if (after) params.set('after', after)
+  const response = await inventory(new Request('http://localhost/gossip/heads/v2?' + params), false)
+  const page = await response.json()
+  return page.authors[0]
+}
+const firstTips = await authorTips()
+check(firstTips.more && firstTips.heads.length === 16, 'author tips must be bounded')
+const rest = await authorTips(firstTips.heads.at(-1).id)
+check(!rest.more && rest.heads.length === 1, 'tip continuation must finish the inventory')
+check([...firstTips.heads, ...rest.heads].every((tip, index) => tip.id === disconnected[index]), 'tip pagination skipped records')
 console.log('shared pending record checks passed')

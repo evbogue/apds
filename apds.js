@@ -11,6 +11,7 @@ let openedLog = []
 let newMessages = false
 let sort = true
 let revision = 0
+let recordReset = 0
 
 // Entries whose signatures have already been verified, keyed by sig hash.
 // A stored record is immutable under its content hash, so a signature
@@ -415,6 +416,7 @@ apds.purgeAuthor = author => serialize(async () => {
     }
   }
 
+  recordReset++
   // Invalidate all cached references, including records by other authors.
   // Shared bodies are removed and surviving signatures become pending.
   revision++
@@ -448,6 +450,8 @@ apds.purgeAuthor = author => serialize(async () => {
 apds.getHashLog = async () => { return hashLog }
 
 apds.getRecordRevision = () => revision
+
+apds.getRecordReset = () => recordReset
 
 apds.getOpenedLog = async () => { return openedLog }
 
