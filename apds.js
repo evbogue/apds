@@ -416,7 +416,6 @@ apds.purgeAuthor = author => serialize(async () => {
     }
   }
 
-  recordReset++
   // Invalidate all cached references, including records by other authors.
   // Shared bodies are removed and surviving signatures become pending.
   revision++
@@ -444,6 +443,7 @@ apds.purgeAuthor = author => serialize(async () => {
     await db.put('openedlog', JSON.stringify(openedLog))
   }
 
+  recordReset++
   return { removed: hashesToRemove.size, blobs: blobsToRemove.size }
 })
 
