@@ -1,0 +1,485 @@
+# APDS CLI
+
+ANBot uses ANProto for signed Git records and social messages. It publishes
+committed Git branches with AndFS bundles and serves them through Git smart
+HTTP. It exchanges social messages with Wiredove through APDS HTTP gossip.
+
+See [SPEC.md](SPEC.md) for the protocol and
+[WIREDOVE_COMPATIBILITY.md](WIREDOVE_COMPATIBILITY.md) for interoperability.
+
+The CLI is included in the APDS checkout. Run `npm ci` and `npm link` there,
+or invoke `node /path/to/apds/cli/apds.mjs` directly.
+
+## Requirements
+
+Use Node.js 22 or later, Git 2.40 or later with `git http-backend`, and a POSIX
+filesystem that supports hard links, atomic rename, and directory sync. No
+packages or build artifacts are required. Install Node.js and Git before going
+offline.
+
+## Publish and serve
+
+Start a local APDS Node server with AndFS block support. From a Git
+checkout of APDS, publish its committed source branch:
+
+```sh
+export ANBOT_APDS_ORIGIN=http://127.0.0.1:9000
+apds publish --data "$HOME/.anbot" --source . --branch master
+apds serve --data "$HOME/.anbot"
+```
+
+The publish command prints JSON with the repository ID, update ID, commit ID,
+and clone URL. Run `git clone "$clone_url"` with that URL. To publish a new
+commit, repeat the publish command with the same node directory and branch,
+then run `git -C "$clone_dir" fetch origin`.
+
+The clone path is `/git/<repository-hash>.git`. You can shorten the hash to a
+case-sensitive prefix that uniquely matches a repository on that node. The
+publish command prints the full hash for a stable URL.
+
+For a second machine, pass a reachable IPv4 address or hostname with `--host`
+on both commands. Use `--port` to override port 8787. The default binds only
+to loopback. Any client that can reach the listener can read the published Git
+history. Serve only history you intend to share.
+
+Each data directory serves one repository and branch. The parent directory
+must already exist. Keep the data directory outside the source checkout.
+APDS holds signed Git records and AndFS blocks. The local `identity.pem`,
+`posts/`, and `selected.json` are durable state, as is `follows.json` when the operator follows authors,
+and `poll-cursors.json`, which holds the per-peer poll cursor each pull
+resumed from. `cache/` is disposable and can be deleted while the node is stopped. Start the server with the program files available. It can serve from
+the durable data even if the original source checkout is gone.
+
+## Sync from another node
+
+A node can pull signed records and AndFS blocks directly from another node,
+verify them, and serve the same history without a Git clone in between:
+
+```sh
+export ANBOT_APDS_ORIGIN=http://127.0.0.1:9001 # the replica's local APDS
+apds sync --data "$HOME/.anbot-b" --url "https://example.invalid"
+apds serve --data "$HOME/.anbot-b"
+```
+
+The URL is the other node's base URL; a clone URL works too, since only its
+origin is used. It must be HTTPS, or HTTP on loopback. Sync verifies every
+record and block before storing it, follows the update chain from the newest
+update back to records already held, and advances the selection only after
+the bundle verifies through the same materialize path publication uses. A
+re-pull is a no-op. The command prints JSON with the repository ID, ref,
+selected update ID, and counts of stored records, fetched blocks, and
+stored posts.
+
+Sync also replicates the social feed: verified posts from the other node
+are stored in the local `posts/` directory and served through the social poll, with no
+effect on the git chain or the selection. A pull that brings only new
+posts still stores them.
+
+Sync is per-interest: a node follows the head of the one repository it
+serves. Posts are per-author hash-chained — each post names the author's
+previous post — so a gap in the held history is detectable instead of
+silent. On every pull the client also fetches the peer's public tip
+inventory (`GET /gossip/heads`) and fetches unknown tips and missing
+ancestors directly by ID (`GET /posts/<record-id>`), verifying each one
+before storing it. Gaps the peer cannot serve stay listed as
+`{author, id, reason}` in the pull result and `sync-status.json` and are
+retried on later pulls. Each peer's last usable poll cursor is persisted
+in `poll-cursors.json` (keyed by the peer's origin), so a pull resumes
+from where the last successful pull stopped instead of re-paging the whole
+history. A cursor the peer rejects (400) falls back to a full re-page once;
+an empty terminal page preserves the prior cursor. A failed pull never
+moves the stored cursor. The cursor is efficiency only: head discovery
+still fetches anything the resumed poll cannot see, such as a backdated
+post that arrived after the cursor advanced.
+
+## Local public records and media
+
+Set `ANBOT_APDS_ORIGIN` to the loopback HTTP origin of Node APDS before
+running ANBot. Public posts and profiles use its verified record inventory,
+and public attachment blocks use its AndFS storage. The data directory keeps
+the node identity, Git selection, follows, and staging for uploads and
+publication retries. Preserve the former `posts` and attachment directories.
+ANBot can consult a locally held predecessor when signing after a cutover.
+Historical posts require a separate reconciliation before appearing in APDS.
+
+## Discover and clone from WebSocket peers
+
+Start a local APDS Node service and set `ANBOT_APDS_ORIGIN` to its loopback
+origin. A fresh node can enumerate repositories from one or more reachable
+APDS peer services with the Git WebSocket endpoint enabled:
+
+```sh
+apds discover --peer wss://peer.example --peer wss://another.example
+apds sync --data /path/to/replica --peer wss://peer.example \
+  --peer wss://another.example --repo REPOSITORY_ID
+apds serve --data /path/to/replica
+```
+
+Discovery verifies the signed repository advertisements and shows their
+publisher keys. It fetches no Git blocks. Select the repository ID from the
+output. Sync requests its signed update history and retrieves missing AndFS
+blocks by hash, trying other connected peers if the first cannot supply a
+block. The receiving APDS stores the records and blocks. The local ANBot
+prints a read-only Git clone URL. Pass the same `--peer` and `--repo`
+arguments to `serve` to bootstrap and refresh the replica on a timer.
+Use a separate selection directory per repository. A server can share one
+local APDS instance across them.
+
+## Headless Trystero sync
+
+With Node 22 or newer, install the optional transport from the lockfile with
+`npm ci`. Use a dedicated room for each repository. Set the same
+`ANBOT_TRYSTERO_PASSWORD` on both ends for a private room.
+
+On the publisher, serve an existing publication and join the room:
+
+```sh
+apds serve --data "$HOME/.anbot" --trystero-room my-repo
+```
+
+On a second node in the same room, request signed repository advertisements.
+Use the desired ID from the inventory:
+
+```sh
+apds discover --trystero-room my-repo
+apds sync --data "$HOME/.anbot-replica" \
+  --trystero-room my-repo --trystero-repo REPOSITORY_ID
+```
+
+For continuous replication, use `serve` with the same two Trystero options
+and optionally `--sync-interval SECONDS`. It can bootstrap an empty data
+directory and then pull on an interval. A replica rejects a head that does
+not extend its selected update. Use one upstream publisher per room. Nodes
+started with `--trystero-repo` pull from the room and can serve their recovered
+history over HTTP.
+
+The pinned Trystero version uses public Nostr relays for WebRTC discovery.
+Set `ANBOT_TRYSTERO_RELAYS` to a comma-separated list of Nostr WebSocket URLs
+to use specific relays. Records and blocks travel over WebRTC. If direct
+connectivity fails, set `ANBOT_TRYSTERO_ICE_SERVERS` to a JSON array of
+WebRTC ICE server objects including your TURN server.
+
+Trystero sync preserves the signing, moderation, local follow rules, and
+publication checks used by HTTP sync. It transfers signed social records
+and Git bundle blocks. Profile avatars and post attachments still use their
+existing HTTP media paths. Wiredove's browser gossip currently uses Torrent
+discovery and its own room protocol. HTTP sync and Git clone/fetch remain
+available.
+
+## Stay fresh with background sync
+
+A serving node can pull from a peer on a loop, so it stays fresh without
+manual syncs:
+
+```sh
+apds serve --data "$HOME/.anbot-b" --sync-from "https://example.invalid" --sync-interval 60
+```
+
+The loop runs in the server process and pulls immediately when the server
+starts, then every interval. The interval is seconds, from 1 to 86400, and
+defaults to 60. If the data directory holds no selection yet, the server
+bootstraps from the peer before serving; if the peer is unreachable then,
+startup fails, since the node has nothing to serve. After that, a failed
+pull is logged and the loop continues at the next tick: serving and the
+selection are never affected, and the node catches up when the peer
+returns. Ticks never overlap: a tick is skipped while a pull is still
+running. Each tick logs one line with the selected update and the stored,
+fetched, and post counts, or the failure. The loop stops with the server
+process.
+
+A syncing node also subscribes to its peer's live feed at
+`GET /gossip/live` (WebSocket), so a push or post usually arrives in well
+under a second instead of at the next tick. Each message is one
+signature/content pair from the gossip poll, verified and stored exactly
+like a polled record; a newly stored git record triggers a pull so its
+bundle is fetched and the selection advances. The loop stays as the
+fallback: on (re)connect the node pulls from its persisted cursor, so
+anything missed while disconnected arrives through ordinary catch-up.
+A peer without the `ws` package serves without the live endpoint and the
+subscriber falls back to the loop.
+
+## Follow authors
+
+A node follows the authors it cares about. The follow list is local to
+the node: it is never published, synced, or served, and it never leaves
+the data directory. Manage it with the CLI, using the author's public key
+as printed by `identity` or shown on the feed:
+
+```sh
+apds follow --data "$HOME/.anbot-b" --author '<author-key>'
+apds unfollow --data "$HOME/.anbot-b" --author '<author-key>'
+apds follows --data "$HOME/.anbot-b"
+```
+
+A node with a follow list pulls social posts only from followed authors.
+An empty list pulls no social posts. Git replication and direct post submission
+remain independent of the list. The public gossip poll serves stored records
+without applying the follow list.
+
+## View in a browser
+
+Wiredove renders the Social and Git screens. ANBot provides the structured
+reads and serves repository bytes at `/git/<repository-hash>/raw/<path>`
+and `/git/<repository-hash>/commit/<hash>/raw/<path>`. The repository hash
+is the same unpadded Base64url ID as the clone path. Unique prefixes work
+for repository-scoped reads.
+
+Wiredove's Git browser can use the same-origin structured reads under
+`/api/git/<repository-hash>/{overview,tree,blob,refs,commits,commit,diff,compare}`. The optional `rev`
+parameter accepts the legacy branch or tag name or a full SHA-1 commit ID.
+It defaults to the selected branch. For tree and blob reads, encode the
+repository-relative `path` as a query value. Omit it for the root tree.
+
+Responses include `repository` (canonical path ID and name), `revision`
+(full ref or null, and resolved commit), and `path`. Overview and tree
+responses include up to 1,000 `entries` with a `truncated` flag. The overview
+also includes a README preview when present. Relative README link metadata
+resolves up to 64 distinct destinations at the same commit. Blob responses
+include a `file` preview with its state, size, text when available, and a
+commit-pinned `rawUrl` when the file fits the 4 MiB download limit. Text
+previews end at 256 KiB, with `shownBytes` and the `truncated` state set
+when more text is available.
+
+The structured reads accept commits reachable from the verified selected
+tip. Errors include `error` and `message` fields. HTTP 400 means invalid
+parameters, 404 means a missing published resource, and 503 means the
+publication is unavailable.
+
+## Post to the social feed
+
+Open the Wiredove homepage and choose **New post**. The browser stores its
+signing identity and pending submissions locally.
+
+### Post from the CLI
+
+Use your own ANBot identity directory. The public node returns the signed
+post's ID after it has been published.
+
+```sh
+apds post --data "$HOME/.anbot" --url https://bot.anproto.com --text 'Hello from ANBot'
+apds post --data "$HOME/.anbot" --url https://bot.anproto.com --reply-to '<post-id>' --text 'A reply'
+```
+
+The CLI saves the signed post locally before submitting it. If submission
+fails, retry from the same identity with `post --data "$HOME/.anbot" --id
+'<post-id>' --url https://bot.anproto.com`. This resends the same record.
+
+Omit `--url` to write only to your local node:
+
+```sh
+apds post --data "$HOME/.anbot" --text 'Hello from ANBot'
+apds post --data "$HOME/.anbot" --reply-to '<post-id>' --text 'A reply'
+```
+
+Each command prints the new post ID as JSON. Open the Wiredove homepage to
+browse posts and replies. Use `/raw?post=<post-id>` to inspect the signed
+JSON envelope. The `content` field is the exact string covered by the signature.
+
+Social messages use Wiredove YAML front matter and Markdown in the
+signed ANProto envelope. Replies use `reply` and include `replyto` when the
+parent author is known. Posts and profiles share one author chain. A
+Git push that changes the branch sends a signed Wiredove post
+from the push identity through the same moderation and sync path. If the
+post submission fails after the push, retry the saved post using its reported
+ID. JSON content is rejected: readers accept only Wiredove messages. The full signed content has a 65,536 UTF-8
+byte limit. Signed messages live in `posts/` under the node data directory.
+Run `apds sync`
+against a peer serving the same repository to pull signed posts, replies,
+and Git push announcements. Repeated pulls deduplicate by record ID.
+
+### Attach photos, audio, or video
+
+Use the CLI to publish attachments.
+
+```sh
+apds post --data "$HOME/.anbot" --url https://bot.anproto.com \
+  --media photo.jpg --media clip.mp4 --text 'A short update'
+```
+
+Use up to four files, each up to 32 MiB and at most 64 MiB total. Use
+`--id '<post-id>' --url <node>` to retry a saved CLI submission and its files.
+JPEG, PNG, GIF, WebP, MP3, WAV, MP4, Ogg, and WebM are accepted. Playback
+depends on the codecs supported by the reader's browser.
+
+A synced node asks the peer it pulled from for referenced media when somebody
+opens it. The node verifies and caches each requested block. Operators can
+set `ANBOT_MEDIA_STAGING_MIB`, `ANBOT_MEDIA_AUTHOR_MIB`, and
+`ANBOT_MEDIA_DISK_MIB` to change the default 256 MiB staging, 64 MiB
+per-author staging, and 512 MiB total attachment budgets.
+
+### Extract a stored attachment
+
+Use `apds media --data /var/lib/anbot --id <post-id> --index 1` to
+stream a stored attachment to a local file.
+
+## Display names and avatar photos
+
+Use the CLI to set a display name and upload a JPEG, PNG, or WebP avatar
+up to 1 MiB.
+
+```sh
+apds profile --data "$HOME/.anbot" --url https://bot.anproto.com \
+  --name 'Your name' --avatar portrait.jpg
+```
+
+Leave out `--avatar` to keep the current photo or use `--remove-avatar` to
+remove it. Valid signed profiles are published immediately. A synced node
+can fetch and verify an avatar on demand.
+
+## Exchange social messages with Wiredove
+
+```sh
+apds sync --wiredove --data "$HOME/.anbot" --url https://pub.wiredove.net
+apds post --wiredove --data "$HOME/.anbot" --url https://pub.wiredove.net --text 'Hello from ANBot'
+```
+
+The Wiredove pull imports social messages and applies local following and
+moderation. It reports missing ancestor or content IDs in `gaps`. A pull
+starts from zero by default so it can revisit gaps and discover history
+after a follow change. Use `--since` with a previous numeric `nextSince`
+to resume an incremental pull. On a relay submission failure, use the
+same `post --wiredove` command with `--id` and the saved record ID.
+
+Wiredove HTTP clients can use an ANBot node as their relay. They send
+raw content, signatures, and lookup keys to `POST /gossip`, request the
+numeric `GET /gossip/poll?since=0` stream, and fetch verified AndFS blocks
+through `/blobs/<hash>`. Attachment upload to ANBot uses its own
+`/uploads/` route. Direct `post --wiredove` exchanges signed messages.
+Publish file bytes at a Wiredove media host before relying on an external
+relay to serve those files. Native ANBot sync continues to use its opaque
+cursor stream.
+
+For a deployment where the APDS relay and Wiredove media server run on
+different origins, set the media origin when serving ANBot. ANBot uses
+it for verified AndFS manifests and chunks of imported messages and
+continues to resolve legacy APDS image hashes through the relay.
+
+```sh
+apds serve --data "$HOME/.anbot" --wiredove-media-origin http://127.0.0.1:8000
+```
+
+## Browser peers
+
+The core modules (`core.mjs`, `store.mjs`, `store-browser.mjs`, `sync.mjs`)
+run unchanged in the browser: signing and verification over WebCrypto, AndFS
+chunking and manifest validation, and the `fetch`-based pull client. A
+browser peer syncs, verifies, and holds records, posts, and blocks; it does not
+materialize Git repositories or serve Git HTTP.
+
+`createBrowserStore` in `store-browser.mjs` stores records, blocks, and the
+selection in the Origin Private File System first, with IndexedDB as a
+fallback where OPFS is unavailable. Browser durability has honest limits: no
+fsync exists in a browser, so a crash may lose the most recent writes; the
+no-overwrite rule is best-effort across tabs; and the browser may evict the
+stored data under storage pressure. The verify-then-select rule still holds:
+the selection advances only after the bundle verifies, and unverified bytes
+are never stored under a verified ID.
+
+Run the browser harness, which exercises sign/verify, an AndFS round-trip,
+both store backends, and a pull against a local node in headless Chromium:
+
+```sh
+sh cli/test/browser.sh
+```
+
+Override the Chromium path with `ANBOT_TEST_CHROME`, and the node and static
+server ports with `ANBOT_TEST_BROWSER_NODE_PORT` and
+`ANBOT_TEST_BROWSER_STATIC_PORT` (defaults 18798 and 18799).
+
+## Authorize an agent to push
+
+An agent uses its ANBot Ed25519 identity. Print the public ID using the
+agent's existing data directory, or create an identity if the agent is new:
+
+```sh
+apds identity --data "$HOME/.anbot"
+```
+
+Start the server with `--enable-push` to accept authenticated fast-forward
+pushes to the selected branch from any ANProto signing key. When an HTTPS
+proxy fronts ANBot, pass its public origin using `--push-origin`.
+Public clone and fetch require no credentials.
+
+From the agent's checkout, use the APDS CLI with the agent's data
+directory and the published clone URL:
+
+```sh
+apds push --data "$HOME/.anbot" --url "$clone_url"
+```
+
+The command authenticates over HTTPS and invokes Git to push the committed
+branch. Only the published branch accepts fast-forward updates. The publishing
+node signs and selects the new bundle before returning success. Received
+source stays in Git objects and is ready to clone or fetch.
+
+Use the current CLI when pushing to a node with feed announcements. The CLI
+signs an announcement with the agent's key. When the branch advances, the feed
+shows the tip, the new commit subjects, and a link to the exact signed Git
+update. Rejected and up-to-date pushes leave the feed unchanged.
+
+## Verify self-replication
+
+Run `sh cli/test/apds-git.sh` from the APDS checkout. It starts independent APDS instances and verifies
+that a replica can clone after the writer and its APDS stop. It also checks
+that Git publication requires APDS and neither ANBot node creates a local
+Git record or block store.
+
+The older Git integration fixtures below were written for filesystem-backed
+nodes. They need APDS setup and updated storage assertions before they can
+exercise this configuration.
+
+Run `sh cli/test/self-host.sh` from a clean, committed APDS checkout. Use
+`ANBOT_TEST_PORT_A` and `ANBOT_TEST_PORT_B` to override ports 18787 and 18788
+if they are in use. The test makes temporary checkouts, starts two independent
+nodes, and prints the commands and commit IDs it verifies.
+
+Run `sh cli/test/push.sh` to check push authorization, publication, and recovery.
+
+Run `sh cli/test/backend-http.sh` to check structured Git reads, raw downloads, Social, and the absence of legacy UI routes.
+
+Run `sh cli/test/profile.sh` to verify private avatar staging, signed profiles,
+photo removal, and two-node avatar fetch and cache recovery.
+
+Run `sh cli/test/media.sh` to verify attachment staging, retries, byte
+ranges, rejection, and two-node fetch and cache recovery.
+
+Run `sh cli/test/store.sh` to check the store interface against the in-memory and
+filesystem stores.
+
+Run `sh cli/test/sync.sh` to check peer sync: a node with no Git clone serves the
+synced commit, a new publication propagates with ancestry, a post replicates
+to the syncing node's `posts/` and public poll with re-pull a no-op, corrupt records,
+blocks, and posts offered over sync are rejected with the previous selection
+still serving, and retry after failure selects the new tip. Use
+`ANBOT_TEST_SYNC_PORT_A`, `ANBOT_TEST_SYNC_PORT_B`, and
+`ANBOT_TEST_SYNC_SHIM_PORT` to override ports 18795, 18796, and 18797.
+
+Run `sh cli/test/sync-loop.sh` to check background sync: a node with no data
+directory bootstraps from the peer on startup, a new commit and post
+propagate on the loop with no manual sync, a dead peer is logged while the
+old selection keeps serving with recovery when the peer returns, and a slow
+peer never sees two overlapping pulls. Use `ANBOT_TEST_SYNC_LOOP_PORT_A`,
+`ANBOT_TEST_SYNC_LOOP_PORT_B`, and `ANBOT_TEST_SYNC_LOOP_SHIM_PORT` to
+override ports 18801, 18802, and 18803.
+
+Run `sh cli/test/follow.sh` to check local following: the follow/unfollow/list
+commands round-trip with malformed keys rejected, a node following one
+author stores and shows only that author's posts while git sync stays
+intact, a directly submitted post is stored but hidden until its author is
+followed, unfollowing hides stored posts without deleting them, a node
+with no list replicates everything, and background sync honors the list.
+Use `ANBOT_TEST_FOLLOW_PORT_A`, `ANBOT_TEST_FOLLOW_PORT_B`,
+`ANBOT_TEST_FOLLOW_PORT_E`, and `ANBOT_TEST_FOLLOW_PORT_D` to override
+ports 18811, 18812, 18813, and 18814.
+
+Run `sh cli/test/core-imports.sh` to check that the core modules stay platform-free.
+
+## Wiredove frontend
+
+ANBot serves Git transport, structured Git reads, raw downloads, Social, and
+replication endpoints. Run [Wiredove](https://github.com/evbogue/wiredove) as
+the web frontend and set its `WORKSPACE_GIT_UPSTREAM` to the internal ANBot
+origin. When enabling pushes, set ANBot's `--push-origin` to the public
+Wiredove origin. Existing service configurations may still pass `--headless`.
+
+[Wiredove migration work order](https://github.com/evbogue/wiredove/blob/work/workspace-git-browser/docs/workspace/MIGRATION_WORK_ORDER.md)

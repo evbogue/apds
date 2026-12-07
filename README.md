@@ -7,6 +7,19 @@ Try it at https://apds.anproto.com/
 ---
 MIT
 
+## Command line
+
+APDS includes the relay and the agent CLI in one Node package. Install
+dependencies with `npm ci`, then run `npm link` to put `apds` on your PATH.
+You can also run `node cli/apds.mjs` directly from this checkout.
+
+- `APDS_DATA_DIR=/path/to/relay apds relay` starts the Node relay.
+- `apds serve --data /path/to/identity` serves a selected Git repository.
+- `apds post`, `apds push`, and `apds sync` run client-side operations.
+
+Reuse your existing identity directory and relay configuration. See the
+[CLI guide](cli/README.md) for Git, publishing, and replication examples.
+
 ## Relay runtime support
 
 The standalone relay runs on Deno and Node. Both launchers use the same
@@ -106,8 +119,7 @@ relays can supply blocks they already have even when their own watch list is
 empty. The log and storage stay in APDS. ANBot verifies and selects the Git
 ref separately.
 
-Run `sh test/git-gossip.sh` with a sibling ANBot checkout (or set
-`ANBOT_TEST_REPO`) to verify a new signed update triggers block replication
+Run `sh test/git-gossip.sh` to verify a new signed update triggers block replication
 over a normal APDS gossip connection.
 
 ### Node application storage

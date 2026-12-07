@@ -1,0 +1,112 @@
+// Signed Git records as Wiredove messages: YAML front matter carrying the
+// Git fields, in the same ANProto envelope as social posts. JSON content
+// is rejected everywhere: readers accept only Wiredove messages. The
+// signed content of a Git update names the AndFS bundle blob the update
+// requires; materializing an update fetches that blob before serving.
+import { decodeHash, requireThat } from './core.mjs'
+import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
+
+export const gitRecordTypes = ['git-repo', 'git-update', 'git-push-receipt', 'git-push']
+
+export function isGitRecordType(type) {
+  return gitRecordTypes.includes(type)
+}
+
+export async function peekRecordType(content) {
+  if (!hasFrontMatter(content)) return null
+  const parsed = await parseFrontMatter(content)
+  return typeof parsed?.type === 'string' ? parsed.type : null
+}
+
+function isHash(value) {
+  if (typeof value !== 'string') return false
+  try {
+    decodeHash(value, 32)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function isBundleId(value) {
+  if (typeof value !== 'string') return false
+  try {
+    decodeHash(value, 32, true)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
+const isRef = value => typeof value === 'string' && value.startsWith('refs/heads/')
+
+function validateRepoRef(repo) {
+  requireThat(repo && typeof repo === 'object' && repo.format === 'anproto' && isHash(repo.id),
+    'Invalid repository reference')
+}
+
+function validateBundle(bundle) {
+  requireThat(bundle && typeof bundle === 'object' && bundle.format === 'andfs-v1' && isBundleId(bundle.id),
+    'Invalid bundle reference')
+}
+
+function validateFields(fields) {
+  requireThat(fields?.anbot === 1 && typeof fields.type === 'string', 'Expected a Git record')
+  switch (fields.type) {
+    case 'git-repo':
+      requireThat(typeof fields.name === 'string', 'Invalid repository record')
+      break
+    case 'git-update':
+      validateRepoRef(fields.repo)
+      requireThat(isRef(fields.ref) && fields.objectFormat === 'sha1' && isCommit(fields.commit),
+        'Invalid Git update')
+      validateBundle(fields.bundle)
+      requireThat(fields.previous === undefined || fields.previous === null || isHash(fields.previous),
+        'Invalid previous record')
+      requireThat(fields.pushId === undefined || fields.pushId === null || isHash(fields.pushId),
+        'Invalid push receipt reference')
+      break
+    case 'git-push-receipt':
+      validateRepoRef(fields.repo)
+      requireThat(fields.announcement && typeof fields.announcement === 'object' &&
+        typeof fields.announcement.id === 'string' && typeof fields.announcement.signature === 'string' &&
+        typeof fields.announcement.content === 'string', 'Invalid push announcement')
+      requireThat(Number.isSafeInteger(fields.count) && fields.count > 0 && Array.isArray(fields.commits) &&
+        fields.commits.length === Math.min(fields.count, 20) && fields.commits.every(item =>
+          isCommit(item?.hash) && typeof item.subject === 'string'), 'Invalid Git push receipt')
+      break
+    case 'git-push':
+      requireThat(isHash(fields.repoId) && isRef(fields.ref) && isCommit(fields.commit),
+        'Invalid push announcement')
+      break
+    default:
+      requireThat(false, 'Expected a Git record')
+  }
+  return fields
+}
+
+export async function createGitRecord(identity, fields, body = '') {
+  validateFields(fields)
+  return createMessage(identity, fields, body)
+}
+
+export async function verifyGitRecord(record, author) {
+  const { parsed, ...message } = await readMessage(record)
+  requireThat(record.signature?.slice(0, 44) === author, 'Record author mismatch')
+  return { ...message, body: validateFields(parsed) }
+}
+
+export async function verifyPushAnnouncement(record, author, repoId) {
+  const { id, timestamp, body } = await verifyGitRecord(record, author)
+  requireThat(body.type === 'git-push' && body.repoId === repoId, 'Invalid push announcement')
+  return { id, author, timestamp, ref: body.ref, commit: body.commit }
+}
+
+export async function verifyPushReceipt({ announcement, count, commits }, repoId) {
+  requireThat(Number.isSafeInteger(count) && count > 0 && Array.isArray(commits) &&
+    commits.length === Math.min(count, 20) && commits.every(item =>
+      isCommit(item?.hash) && typeof item.subject === 'string'), 'Invalid Git push receipt')
+  const author = announcement?.signature?.slice(0, 44)
+  return verifyPushAnnouncement(announcement, author, repoId)
+}

@@ -1,0 +1,136 @@
+import { recordAuthor, recordPath, requireThat, utf8Encode, verifyBlock } from './core.mjs'
+import { verifyGitRecord } from './git-records.mjs'
+
+async function openPeer(address) {
+  const url = new URL(address)
+  requireThat(['ws:', 'wss:'].includes(url.protocol) && !url.username && !url.password,
+    'Use a WebSocket peer URL')
+  url.pathname = '/andfs/peer'
+  url.search = ''
+  url.hash = ''
+  const socket = new WebSocket(url)
+  socket.binaryType = 'arraybuffer'
+
+  function exchange(event, start) {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => fail(new Error('Peer request timed out')), 8000)
+      function cleanup() {
+        clearTimeout(timeout)
+        socket.removeEventListener(event, receive)
+        socket.removeEventListener('close', closed)
+        socket.removeEventListener('error', closed)
+      }
+      function fail(error) { cleanup(); reject(error) }
+      function closed() { fail(new Error('WebSocket peer disconnected')) }
+      function receive(value) { cleanup(); resolve(value.data) }
+      socket.addEventListener(event, receive, { once: true })
+      socket.addEventListener('close', closed, { once: true })
+      socket.addEventListener('error', closed, { once: true })
+      try { start() } catch (error) { fail(error) }
+    })
+  }
+  try { await exchange('open', () => {}) } catch (error) { socket.close(); throw error }
+  async function request(packet) {
+    try {
+      const result = await exchange('message', () => socket.send(JSON.stringify(packet)))
+      if (result instanceof ArrayBuffer) return new Uint8Array(result)
+      requireThat(typeof result === 'string' && result.length <= 4 * 1024 * 1024, 'Invalid peer reply')
+      const page = JSON.parse(result)
+      requireThat(!page.error && Array.isArray(page.records) && page.records.length <= 32 &&
+        (page.nextSince === null || /^\d+$/.test(page.nextSince)), page.error || 'Invalid peer page')
+      return page
+    } catch (error) {
+      // A timeout can leave a late frame in flight. Do not reuse that connection.
+      if (error.message === 'Peer request timed out') socket.close()
+      throw error
+    }
+  }
+  return { request, close: () => socket.close() }
+}
+
+async function readPages(peer, request) {
+  const entries = []
+  let offset = 0
+  for (let page = 0; page < 1024; page++) {
+    const reply = await peer.request({ ...request, offset })
+    entries.push(...reply.records)
+    if (reply.nextSince === null) return entries
+    const next = Number(reply.nextSince)
+    requireThat(next > offset, 'Invalid peer cursor')
+    offset = next
+  }
+  throw Error('Peer page limit exceeded')
+}
+
+export async function describeRepositories(records) {
+  const repositories = new Map()
+  for (const record of records) {
+    try {
+      const publisher = recordAuthor(record)
+      const { body } = await verifyGitRecord(record, publisher)
+      if (body.type === 'git-repo') {
+        const id = recordPath(record.id)
+        repositories.set(id, { id, name: body.name, publisher })
+      }
+    } catch { /* Exclude advertisements that cannot be authenticated. */ }
+  }
+  return [...repositories.values()]
+}
+
+export async function withGitPeers(addresses, operation) {
+  const opened = await Promise.allSettled(addresses.map(openPeer))
+  const peers = opened.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+  try {
+    requireThat(peers.length > 0, 'No WebSocket repository peers connected')
+    const results = await Promise.allSettled(peers.map(peer => readPages(peer, { op: 'inventory' })))
+    const usable = peers.flatMap((peer, index) => results[index].status === 'fulfilled'
+      ? [{ peer, records: results[index].value }] : [])
+    requireThat(usable.length > 0, 'No WebSocket peer returned a repository inventory')
+    return await operation({
+      discover: () => describeRepositories(usable.flatMap(item => item.records)),
+      async transport(repo) {
+        const candidates = []
+        for (const { peer, records } of usable) {
+          const entry = (await describeRepositories(records)).find(record => record.id === repo)
+          if (entry) candidates.push({ peer, publisher: entry.publisher })
+        }
+        requireThat(candidates.length > 0, 'Requested repository was not advertised by any connected peer')
+        const results = await Promise.allSettled(candidates.map(({ peer }) =>
+          readPages(peer, { op: 'records', repo })))
+        const records = new Map()
+        for (const [index, result] of results.entries()) {
+          if (result.status !== 'fulfilled') continue
+          const { publisher } = candidates[index]
+          for (const record of result.value) {
+            try {
+              const { body } = await verifyGitRecord(record, publisher)
+              const id = body.type === 'git-repo' ? record.id : body.repo?.id
+              if (id && recordPath(id) === repo) records.set(record.id, record)
+            } catch { /* A malformed reply does not hide valid records from other peers. */ }
+          }
+        }
+        const ordered = [...records.values()]
+        const sources = [...new Set([...candidates.map(({ peer }) => peer), ...peers])]
+        return {
+          async poll(cursor) {
+            const offset = Number(cursor ?? 0)
+            const records = ordered.slice(offset, offset + 32)
+            const next = offset + records.length
+            return utf8Encode(JSON.stringify({ records, nextSince: next < ordered.length ? String(next) : null }))
+          },
+          async block(hash) {
+            for (const source of sources) {
+              try {
+                const bytes = await source.request({ op: 'block', hash })
+                if (bytes instanceof Uint8Array && bytes.length <= 1024 * 1024 && await verifyBlock(bytes, hash)) return bytes
+              } catch { /* Try another connected peer. */ }
+            }
+            throw Error('No connected peer supplied AndFS block ' + hash)
+          }
+        }
+      }
+    })
+  } finally {
+    for (const peer of peers) peer.close()
+  }
+}

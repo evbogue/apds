@@ -1,0 +1,8 @@
+{
+  "andfs": {
+    "revision": "669993fc7be360a00affc2bab1e1e9c9866f2d25",
+    "files": {
+      "core.js": "vendor/andfs/andfs.js"
+    }
+  }
+}

@@ -1,0 +1,528 @@
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
+  recoverBundle, requireThat, storeBundle, writeGitRecord
+} from './storage.mjs'
+import { verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
+
+export const gitEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
+)
+Object.assign(gitEnv, {
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_NO_REPLACE_OBJECTS: '1',
+  GIT_TERMINAL_PROMPT: '0'
+})
+export const gitOptions = ['-c', 'core.hooksPath=/dev/null']
+
+function git(cwd, ...args) {
+  try {
+    return execFileSync('git', [...gitOptions, '-C', cwd, ...args], {
+      env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+    }).trimEnd()
+  } catch (error) {
+    throw new Error(error.stderr?.trim() || error.message)
+  }
+}
+
+function gitBuffer(cwd, ...args) {
+  try {
+    return execFileSync('git', [...gitOptions, '-C', cwd, ...args], {
+      env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 8 * 1024 * 1024
+    })
+  } catch (error) {
+    throw new Error(error.stderr?.toString().trim() || error.message)
+  }
+}
+
+function gitOrNull(cwd, ...args) {
+  try {
+    return git(cwd, ...args)
+  } catch {
+    return null
+  }
+}
+
+function verifyFastForward(repository, previous, commit) {
+  requireThat(gitOrNull(repository, 'merge-base', '--is-ancestor', previous, commit) !== null,
+    'Git update must fast-forward the selected commit')
+}
+
+function initBare(directory, repository) {
+  git(directory, 'init', '--bare', '--template=', '--object-format=sha1', repository)
+}
+
+function readState(root, name) {
+  const bytes = readOptional(join(root, name))
+  return bytes && parseJson(bytes)
+}
+
+async function validateRepository(root, repoId) {
+  const author = await readRecordAuthor(root, repoId)
+  const repo = await readGitRecord(root, author, repoId)
+  requireThat(repo?.anbot === 1 && repo.type === 'git-repo' &&
+    typeof repo.name === 'string', 'Invalid repository record')
+  return author
+}
+
+async function materialize(root, selection, directory) {
+  const author = await validateRepository(root, selection.repoId)
+  const update = await readGitRecord(root, author, selection.updateId)
+  requireThat(update?.anbot === 1 && update.type === 'git-update' &&
+    update.repo?.format === 'anproto' && update.repo.id === selection.repoId &&
+    update.bundle?.format === 'andfs-v1' && update.objectFormat === 'sha1' &&
+    typeof update.commit === 'string' && /^[0-9a-f]{40}$/.test(update.commit) &&
+    typeof update.ref === 'string' && update.ref.startsWith('refs/heads/') &&
+    selection.ref === update.ref, 'Invalid update record')
+
+  const bare = join(directory, 'serve.git')
+  const bundle = join(directory, 'recover.bundle')
+  await recoverBundle(root, update.bundle.id, bundle)
+  initBare(directory, bare)
+  git(bare, 'check-ref-format', update.ref)
+  // Verification in an empty repository rejects prerequisites.
+  git(bare, 'bundle', 'verify', bundle)
+  requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
+    `${update.commit} ${update.ref}`, 'Bundle heads do not match the signed update')
+  git(bare, 'bundle', 'unbundle', bundle)
+  requireThat(git(bare, 'cat-file', '-t', update.commit) === 'commit', 'Expected a commit')
+  git(bare, 'update-ref', update.ref, update.commit)
+  git(bare, 'symbolic-ref', 'HEAD', update.ref)
+  git(bare, 'fsck', '--full', '--no-dangling')
+  return bare
+}
+
+export function checkoutRoot(source) {
+  return git(source, 'rev-parse', '--show-toplevel')
+}
+
+export async function publish(root, identity, source, branch, name, expectedUpdate, push) {
+  const ref = `refs/heads/${branch}`
+  git(source, 'check-ref-format', ref)
+  requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
+    'Only SHA-1 Git repositories are supported')
+  const commit = git(source, 'show-ref', '--verify', '--hash', ref)
+  const previous = readState(root, 'selected.json')
+  requireThat(!expectedUpdate || previous?.updateId === expectedUpdate, 'Selected update changed. Fetch and retry.')
+  requireThat(!previous || previous.ref === ref, `This node publishes ${previous?.ref}`)
+
+  const work = mkdtempSync(join(root, '.publish-'))
+  try {
+    // Bundle from a private ref so the source branch can move once resolved.
+    const snapshot = join(work, 'snapshot.git')
+    initBare(work, snapshot)
+    git(snapshot, 'fetch', '--no-tags', '--no-write-fetch-head', source, commit)
+    requireThat(git(snapshot, 'cat-file', '-t', commit) === 'commit', 'Expected a commit')
+    if (previous) {
+      const selected = await readGitRecord(root, identity.author, previous.updateId)
+      verifyFastForward(snapshot, selected.commit, commit)
+    }
+    git(snapshot, 'update-ref', ref, commit)
+    const bundle = join(work, 'source.bundle')
+    git(snapshot, 'bundle', 'create', bundle, ref)
+    const bundleId = await storeBundle(root, bundle)
+
+    const repoId = previous?.repoId ??
+      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name })
+    const pushId = push && await writeGitRecord(root, identity, {
+      anbot: 1, type: 'git-push-receipt', repo: { format: 'anproto', id: repoId }, ...push
+    })
+    const updateId = await writeGitRecord(root, identity, {
+      anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
+      ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
+      previous: previous?.updateId ?? null, pushId
+    })
+    const selection = { repoId, ref, updateId }
+    await materialize(root, selection, work)
+    requireThat(!expectedUpdate || readState(root, 'selected.json')?.updateId === expectedUpdate,
+      'Selected update changed. Fetch and retry.')
+    const installed = persist(root, 'selected.json', JSON.stringify(selection), Boolean(previous))
+    requireThat(installed, 'Another process made the first publication. Retry with its branch.')
+    return { repoId, updateId, commit }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
+export async function stageReceive(root, identity, directory) {
+  const selection = readState(root, 'selected.json')
+  const bare = await materialize(root, selection, directory)
+  const { ref, updateId, repoId } = selection
+  const before = git(bare, 'rev-parse', ref)
+  const hooks = join(bare, 'hooks')
+  mkdirSync(hooks, { recursive: true })
+  writeFileSync(join(hooks, 'pre-receive'), `#!/bin/sh
+while read -r old new ref; do
+  if [ "$ref" != "$ANBOT_RECEIVE_REF" ]; then
+    echo "Only $ANBOT_RECEIVE_REF may be pushed" >&2
+    exit 1
+  fi
+done
+`, { mode: 0o700 })
+  return {
+    bare, hooks, ref,
+    async publish({ identity: author, announcement }) {
+      const commit = git(bare, 'rev-parse', ref)
+      if (commit === before) return
+      const intent = await verifyPushAnnouncement(announcement, author, repoId)
+      requireThat(intent.ref === ref && intent.commit === commit, 'Announcement does not match pushed ref and commit')
+      const range = `${before}..${commit}`
+      const count = Number(git(bare, 'rev-list', '--count', range))
+      const commits = git(bare, 'rev-list', '--max-count=20', range).split('\n').map(hash => ({
+        hash, subject: git(bare, 'show', '-s', '--format=%<(240,trunc)%s', hash)
+      }))
+      return publish(root, identity, bare, ref.slice('refs/heads/'.length), undefined, updateId,
+        { announcement, count, commits })
+    }
+  }
+}
+
+export async function readPushAnnouncements(root) {
+  const selection = readState(root, 'selected.json')
+  if (!selection) return []
+  const { repoId, updateId } = selection
+  const publisher = await readRecordAuthor(root, repoId)
+  const store = createFsStore(root)
+  const seen = new Set()
+  const posts = []
+  for (let id = updateId; id != null;) {
+    requireThat(!seen.has(id), 'Cyclic Git update history')
+    seen.add(id)
+    const update = await readGitRecord(root, publisher, id)
+    requireThat(update?.type === 'git-update' && update.repo?.id === repoId, 'Invalid Git update history')
+    let push
+    if (update.pushId && await store.getRecord(update.pushId)) {
+      push = await readGitRecord(root, publisher, update.pushId)
+      requireThat(push.type === 'git-push-receipt' && push.repo?.id === repoId, 'Invalid Git push receipt')
+    }
+    if (push) {
+      const { announcement, count, commits } = push
+      const post = await verifyPushReceipt(push, repoId)
+      requireThat(post.ref === update.ref && post.commit === update.commit, 'Mismatched Git announcement')
+      posts.push({ ...post, updateId: id, count, commits, record: announcement, receiptId: update.pushId })
+    }
+    id = update.previous ?? null
+  }
+  return posts
+}
+
+export async function selectedRepository(root, verified) {
+  const selection = readState(root, 'selected.json')
+  requireThat(selection, 'Publish a repository before serving it')
+  const { repoId, updateId } = selection
+  const key = JSON.stringify([repoId, selection.ref, updateId])
+  let bare = verified.get(key)
+  if (!bare || !existsSync(bare)) {
+    const cache = join(root, 'cache')
+    mkdirSync(cache, { mode: 0o700, recursive: true })
+    const work = mkdtempSync(join(cache, 'publication-'))
+    try {
+      bare = await materialize(root, selection, work)
+      rmSync(join(work, 'recover.bundle'))
+      verified.set(key, bare)
+    } catch (error) {
+      rmSync(work, { recursive: true, force: true })
+      throw error
+    }
+  }
+  return { repoId, ref: selection.ref, updateId, bare }
+}
+
+// Verify a selection through the full materialize path in a disposable
+// directory, without keeping the bare repository. Sync uses this to check
+// a pulled update before advancing the selection.
+export async function verifySelection(root, selection) {
+  const directory = mkdtempSync(join(root, '.verify-'))
+  try {
+    const bare = await materialize(root, selection, directory)
+    const previous = readState(root, 'selected.json')
+    if (previous && previous.updateId !== selection.updateId) {
+      requireThat(previous.repoId === selection.repoId && previous.ref === selection.ref,
+        'Git update does not match the selected repository and ref')
+      const author = await readRecordAuthor(root, previous.repoId)
+      const selected = await readGitRecord(root, author, previous.updateId)
+      verifyFastForward(bare, selected.commit, git(bare, 'rev-parse', selection.ref))
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+}
+
+export async function repositoryName(root, repoId) {
+  const author = await readRecordAuthor(root, repoId)
+  const repo = await readGitRecord(root, author, repoId)
+  requireThat(repo?.anbot === 1 && repo.type === 'git-repo' &&
+    typeof repo.name === 'string', 'Invalid repository record')
+  return repo.name
+}
+
+export function listCommits(bare, ref, limit, skip = 0) {
+  requireThat(Number.isSafeInteger(limit) && limit > 0 && limit <= 100, 'Invalid commit limit')
+  requireThat(Number.isSafeInteger(skip) && skip >= 0 && skip <= 1000000, 'Invalid commit offset')
+  const output = git(bare, 'log', `-n${limit}`, `--skip=${skip}`, '--format=%H%x00%an%x00%aI%x00%s%x1e', ref)
+  return parseCommitLog(output)
+}
+
+function parseCommitLog(output) {
+  return output.split('\x1e').map(record => record.replace(/^\n/, '')).filter(Boolean).map(record => {
+    const [hash, author, date, subject] = record.split('\x00')
+    return { hash, author, date, subject }
+  })
+}
+
+export function readCommit(bare, hash) {
+  requireThat(/^[0-9a-f]{40}$/.test(hash), 'Invalid commit')
+  if (gitOrNull(bare, 'cat-file', '-t', hash) !== 'commit') return null
+  const output = git(bare, 'log', '-1', '--format=%H%x00%an%x00%ae%x00%aI%x00%P%x00%B', hash)
+  const [found, author, email, date, parents, ...rest] = output.split('\x00')
+  return {
+    hash: found, author, email, date,
+    parents: parents ? parents.split(' ').filter(Boolean) : [],
+    message: rest.join('\x00')
+  }
+}
+
+// Parse the combined --raw --numstat -z output of `git show` or `git diff`.
+// Raw entries come first, numstat entries second; both are matched by path
+// (the new path for renames and copies).
+function parseRawNumstat(output) {
+  const tokens = output.split('\0').filter(Boolean)
+  const raw = []
+  const counts = new Map()
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
+    if (token.startsWith(':')) {
+      const match = /^:(\d{6}) (\d{6}) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])(\d{0,3})$/.exec(token)
+      if (!match) continue
+      const [, oldMode, newMode, , , status] = match
+      let path = tokens[++index]
+      if (path === undefined) break
+      let oldPath = null
+      if (status === 'R' || status === 'C') {
+        oldPath = path
+        path = tokens[++index]
+        if (path === undefined) break
+      }
+      raw.push({ oldMode, newMode, status, oldPath, path })
+    } else {
+      const match = /^(\d+|-)\t(\d+|-)\t(.*)$/.exec(token)
+      if (!match) continue
+      let path = match[3]
+      if (!path) {
+        index += 2
+        path = tokens[index]
+        if (!path) continue
+      }
+      const count = value => value === '-' ? null : Number(value)
+      counts.set(path, { added: count(match[1]), removed: count(match[2]) })
+    }
+  }
+  return raw.map(entry => {
+    const count = counts.get(entry.path) ?? { added: null, removed: null }
+    return {
+      path: entry.path, oldPath: entry.oldPath, status: entry.status,
+      oldMode: entry.oldMode, newMode: entry.newMode,
+      modeChanged: entry.oldMode !== entry.newMode,
+      binary: count.added === null, added: count.added, removed: count.removed
+    }
+  })
+}
+
+// Merge commits report their first-parent diff: what the merge brought in.
+export function commitFiles(bare, hash) {
+  const output = git(bare, 'show', '-m', '--first-parent', '--raw', '--numstat', '-z', '--format=', hash)
+  return parseRawNumstat(output)
+}
+
+const maxDiffShown = 262144
+
+export function commitDiff(bare, hash, path) {
+  const bytes = gitBuffer(bare, 'show', '-m', '--first-parent', '--format=', '--no-ext-diff', hash, '--', ':(literal)' + path)
+  if (bytes.length > maxDiffShown) {
+    return {
+      truncated: true, shownBytes: maxDiffShown,
+      text: new TextDecoder().decode(bytes.subarray(0, maxDiffShown))
+    }
+  }
+  return { text: new TextDecoder().decode(bytes) }
+}
+
+export function blobExists(bare, ref, path) {
+  return gitOrNull(bare, 'cat-file', '-t', `${ref}:${path}`) === 'blob'
+}
+
+const maxTreeEntries = 1000
+
+export function listTree(bare, ref, path) {
+  if (path) {
+    if (gitOrNull(bare, 'cat-file', '-t', `${ref}:${path}`) !== 'tree') return null
+  }
+  const spec = path ? `${ref}:${path}` : ref
+  let bytes
+  try {
+    bytes = gitBuffer(bare, 'ls-tree', '-l', '-z', spec)
+  } catch {
+    return null
+  }
+  const output = new TextDecoder().decode(bytes)
+  if (output === '') return { entries: [], truncated: false }
+  const entries = output.split('\0').filter(Boolean).map(record => {
+    const tab = record.indexOf('\t')
+    const [mode, type, oid, size] = record.slice(0, tab).split(' ').filter(Boolean)
+    return { mode, type, oid, size: size === '-' ? null : Number(size), name: record.slice(tab + 1) }
+  })
+  return { entries: entries.slice(0, maxTreeEntries), truncated: entries.length > maxTreeEntries }
+}
+
+const maxBlobRead = 4 * 1024 * 1024
+const maxBlobShown = 262144
+
+export function readBlob(bare, ref, path) {
+  const spec = `${ref}:${path}`
+  if (gitOrNull(bare, 'cat-file', '-t', spec) !== 'blob') return null
+  const size = Number(git(bare, 'cat-file', '-s', spec))
+  if (size > maxBlobRead) return { size, tooLarge: true }
+  const bytes = gitBuffer(bare, 'cat-file', '-p', spec)
+  requireThat(bytes.length === size, 'Unexpected blob size')
+  if (bytes.includes(0)) return { size, binary: true }
+  if (size > maxBlobShown) {
+    return {
+      size, truncated: true, shownBytes: maxBlobShown,
+      text: new TextDecoder().decode(bytes.subarray(0, maxBlobShown))
+    }
+  }
+  try {
+    return { size, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+  } catch {
+    return { size, binary: true }
+  }
+}
+
+export function readBlobBytes(bare, ref, path) {
+  const spec = `${ref}:${path}`
+  if (gitOrNull(bare, 'cat-file', '-t', spec) !== 'blob') return null
+  const size = Number(git(bare, 'cat-file', '-s', spec))
+  if (size > maxBlobRead) return { size, tooLarge: true }
+  const bytes = gitBuffer(bare, 'cat-file', '-p', spec)
+  requireThat(bytes.length === size, 'Unexpected blob size')
+  return { size, bytes }
+}
+
+function treeEntry(bare, rev, path) {
+  const slash = path.lastIndexOf('/')
+  const parent = slash === -1 ? '' : path.slice(0, slash)
+  const name = slash === -1 ? path : path.slice(slash + 1)
+  const listing = listTree(bare, rev, parent)
+  if (!listing) return null
+  return listing.entries.find(candidate => candidate.name === name) ?? null
+}
+
+export function blobMode(bare, ref, path) {
+  const entry = treeEntry(bare, ref, path)
+  return entry ? entry.mode : null
+}
+
+export function commitExists(bare, hash) {
+  if (!/^[0-9a-f]{40}$/.test(hash)) return false
+  return gitOrNull(bare, 'cat-file', '-t', hash) === 'commit'
+}
+
+// The entry type from the tree listing, so submodule entries resolve to
+// 'commit' even when their commit object is not in this repository.
+export function treeEntryType(bare, rev, path) {
+  const entry = treeEntry(bare, rev, path)
+  return entry ? entry.type : null
+}
+
+const maxRefs = 200
+
+export function listRefs(bare) {
+  const output = git(bare, 'for-each-ref',
+    '--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(subject)%00%(taggerdate:iso)',
+    'refs/heads', 'refs/tags')
+  const branches = []
+  const tags = []
+  for (const line of output.split('\n').filter(Boolean)) {
+    const [refname, objecttype, objectname, peeled, subject, taggerdate] = line.split('\0')
+    if (!refname) continue
+    if (refname.startsWith('refs/heads/')) {
+      branches.push({ name: refname.slice('refs/heads/'.length), ref: refname, commit: objectname })
+    } else if (refname.startsWith('refs/tags/')) {
+      const annotated = objecttype === 'tag'
+      tags.push({
+        name: refname.slice('refs/tags/'.length), ref: refname,
+        commit: annotated && peeled ? peeled : objectname,
+        kind: annotated ? 'annotated' : 'lightweight',
+        tagObject: annotated ? objectname : null,
+        subject: annotated ? subject : null,
+        date: annotated && taggerdate ? taggerdate : null
+      })
+    }
+  }
+  return { branches: branches.slice(0, maxRefs), tags: tags.slice(0, maxRefs) }
+}
+
+export function resolveRefCommit(bare, ref) {
+  return gitOrNull(bare, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`)
+}
+
+// Resolve a revision token to a commit: a full 40-character commit ID, or a
+// branch or tag name under refs/heads/ or refs/tags/. A 40-hex token is
+// always a commit ID, never a ref name. Returns null when the token is
+// well-formed but does not exist; throws on a malformed token.
+export function resolveRevision(bare, revision) {
+  requireThat(typeof revision === 'string' && revision.length >= 1 && revision.length <= 128,
+    'Invalid revision')
+  if (/^[0-9a-f]{40}$/.test(revision)) {
+    if (gitOrNull(bare, 'cat-file', '-t', revision) !== 'commit') return null
+    return { kind: 'commit', hash: revision }
+  }
+  requireThat(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(revision) && !revision.includes('..') &&
+    !revision.endsWith('/') && !revision.endsWith('.lock') && !revision.includes('//'),
+    'Invalid revision')
+  for (const [kind, prefix] of [['branch', 'refs/heads/'], ['tag', 'refs/tags/']]) {
+    const hash = gitOrNull(bare, 'rev-parse', '--verify', '--quiet', `${prefix}${revision}^{commit}`)
+    if (hash) return { kind, name: revision, hash }
+  }
+  return null
+}
+
+export function mergeBase(bare, a, b) {
+  return gitOrNull(bare, 'merge-base', a, b)
+}
+
+const maxCompareCommits = 100
+const maxCompareFiles = 200
+
+export function compareCommits(bare, base, head, limit = maxCompareCommits) {
+  requireThat(Number.isSafeInteger(limit) && limit > 0 && limit <= maxCompareCommits,
+    'Invalid commit limit')
+  const output = git(bare, 'log', `-n${limit}`, '--format=%H%x00%an%x00%aI%x00%s%x1e', `${base}..${head}`)
+  const commits = parseCommitLog(output)
+  const total = Number(git(bare, 'rev-list', '--count', `${base}..${head}`))
+  return { commits, total }
+}
+
+export function compareFiles(bare, base, head) {
+  const output = git(bare, 'diff', '--raw', '--numstat', '-z', '--find-renames', base, head)
+  const files = parseRawNumstat(output)
+  return { files: files.slice(0, maxCompareFiles), total: files.length, truncated: files.length > maxCompareFiles }
+}
+
+export function compareDiff(bare, base, head, path) {
+  const bytes = gitBuffer(bare, 'diff', '--no-ext-diff', base, head, '--', ':(literal)' + path)
+  if (bytes.length > maxDiffShown) {
+    return {
+      truncated: true, shownBytes: maxDiffShown,
+      text: new TextDecoder().decode(bytes.subarray(0, maxDiffShown))
+    }
+  }
+  return { text: new TextDecoder().decode(bytes) }
+}
+
+export function clonePath(repoId) {
+  return `/git/${recordPath(repoId)}.git`
+}

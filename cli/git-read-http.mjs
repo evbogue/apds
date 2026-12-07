@@ -1,0 +1,207 @@
+import { renderMarkdown, resolveRepoPath } from './markdown.mjs'
+import {
+  commitDiff, commitFiles, compareCommits, compareDiff, compareFiles, listCommits, listRefs,
+  listTree, mergeBase, readBlob, readCommit, repositoryName, resolveRefCommit, resolveRevision,
+  selectedRepository, treeEntryType
+} from './repository.mjs'
+import { requireThat } from './storage.mjs'
+
+function sendJson(response, status, body) {
+  response.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff'
+  }).end(JSON.stringify(body))
+}
+
+const errors = new Map([[400, 'invalid'], [404, 'missing'], [503, 'unavailable']])
+
+function sendError(response, status, message) {
+  sendJson(response, status, { error: errors.get(status), message })
+}
+
+function readQuery(query, view) {
+  // URLSearchParams replaces invalid UTF-8 and accepts stray percent signs.
+  // Reject both before decoding the parameters used to identify Git objects.
+  decodeURIComponent(query)
+  const params = new URLSearchParams(query)
+  const viewParams = {
+    tree: ['path'], blob: ['path'], diff: ['path'], commits: ['offset'], compare: ['base', 'head', 'path']
+  }
+  for (const key of params.keys()) {
+    requireThat((view === 'compare' ? viewParams.compare.includes(key) : key === 'rev' || viewParams[view]?.includes(key)) &&
+      params.getAll(key).length === 1, 'Unexpected or duplicate Git read parameter')
+  }
+  const path = params.get('path') ?? ''
+  requireThat(path.length <= 4096 && !path.includes('\0') &&
+    (!path || path.split('/').every(part => part && part !== '.' && part !== '..')) &&
+    (!['blob', 'diff'].includes(view) || path), 'Invalid repository path')
+  const offset = params.get('offset') ?? '0'
+  requireThat(/^\d{1,7}$/.test(offset) && Number(offset) <= 1000000, 'Invalid offset')
+  return { path, offset: Number(offset), rev: params.get('rev'), base: params.get('base'), head: params.get('head') }
+}
+
+function filePreview(bare, commit, path, gitBase) {
+  const blob = readBlob(bare, commit, path)
+  if (!blob) return null
+  const state = blob.tooLarge ? 'oversized' : blob.binary ? 'binary'
+    : blob.truncated ? 'truncated' : blob.size === 0 ? 'empty' : 'text'
+  const encoded = path.split('/').map(encodeURIComponent).join('/')
+  return {
+    state, size: blob.size, text: blob.text ?? null, shownBytes: blob.shownBytes ?? null,
+    truncated: Boolean(blob.truncated),
+    rawUrl: blob.tooLarge ? null : `${gitBase}/raw/${encoded}?rev=${commit}`
+  }
+}
+
+function readmeLinks(bare, commit, text) {
+  const links = new Map()
+  const attempted = new Set()
+  const collect = href => {
+    if (attempted.size >= 64 || attempted.has(href)) return null
+    const resolved = resolveRepoPath('', href, true)
+    if (!resolved) return null
+    attempted.add(href)
+    const type = treeEntryType(bare, commit, resolved.path)
+    if (type === 'tree' || type === 'blob') links.set(href, { href, ...resolved, kind: type })
+    return null
+  }
+  renderMarkdown(text, collect, collect)
+  return [...links.values()]
+}
+
+function readReadme(bare, commit, gitBase) {
+  for (const path of ['README.md', 'README.markdown', 'README']) {
+    const file = filePreview(bare, commit, path, gitBase)
+    if (!file) continue
+    const markdown = path !== 'README'
+    const links = markdown && file.state === 'text' ? readmeLinks(bare, commit, file.text) : []
+    return { path, ...file, links }
+  }
+  return null
+}
+
+export async function serveGitRead(root, verified, repoId, repoHash, pathname, query, response) {
+  const route = /^\/api\/git\/([A-Za-z0-9_-]+)\/(overview|tree|blob|refs|commits|commit|diff|compare)$/.exec(pathname)
+  if (!route || !repoHash.startsWith(route[1])) {
+    sendError(response, 404, 'Repository or Git read view not found')
+    return
+  }
+  const view = route[2]
+  let request
+  try {
+    request = readQuery(query, view)
+  } catch {
+    sendError(response, 400, 'Invalid Git read parameters')
+    return
+  }
+
+  try {
+    const selected = await selectedRepository(root, verified)
+    requireThat(selected.repoId === repoId, 'The served repository ID changed')
+    const { bare, ref } = selected
+    const head = resolveRefCommit(bare, ref)
+    requireThat(head, 'Cannot resolve the selected Git publication')
+    const reachable = commit => commit === head || mergeBase(bare, commit, head) === commit
+    const resolvePublished = token => {
+      if (token === null) return { ref, commit: head }
+      const qualified = /^refs\/(heads|tags)\/([A-Za-z0-9][A-Za-z0-9._/-]*)$/.exec(token)
+      if (qualified) {
+        const name = qualified[2]
+        requireThat(token.length <= 128 && !name.includes('..') && !name.includes('//')
+          && !name.endsWith('/') && !name.endsWith('.lock'), 'Invalid ref')
+        const commit = resolveRefCommit(bare, token)
+        return commit && reachable(commit) ? { ref: token, commit } : null
+      }
+      const resolved = resolveRevision(bare, token)
+      if (!resolved || !reachable(resolved.hash)) return null
+      const resolvedRef = resolved.kind === 'commit' ? null
+        : `refs/${resolved.kind === 'branch' ? 'heads' : 'tags'}/${resolved.name}`
+      return { ref: resolvedRef, commit: resolved.hash }
+    }
+    let revision, base, target
+    try {
+      revision = resolvePublished(request.rev)
+      if (view === 'compare') {
+        requireThat(request.base !== null && request.head !== null, 'Missing comparison revision')
+        base = resolvePublished(request.base)
+        target = resolvePublished(request.head)
+      }
+    } catch {
+      sendError(response, 400, 'Invalid Git revision')
+      return
+    }
+    if (!revision || (view === 'compare' && (!base || !target))) {
+      sendError(response, 404, 'Published revision not found')
+      return
+    }
+    const gitBase = `/git/${repoHash}`
+    const { path, offset } = request
+    const body = { repository: { id: repoHash, name: await repositoryName(root, repoId) }, revision, path }
+    if (view === 'refs') {
+      const { branches, tags } = listRefs(bare)
+      const visible = entry => reachable(entry.commit)
+      sendJson(response, 200, { ...body, branches: branches.filter(visible), tags: tags.filter(visible) })
+      return
+    }
+    if (view === 'commits') {
+      const commits = listCommits(bare, revision.commit, 51, offset)
+      sendJson(response, 200, { ...body, offset, commits: commits.slice(0, 50), hasMore: commits.length > 50 })
+      return
+    }
+    if (view === 'commit' || view === 'diff') {
+      const details = readCommit(bare, revision.commit)
+      const files = commitFiles(bare, revision.commit)
+      if (view === 'commit') {
+        sendJson(response, 200, { ...body, details, files })
+        return
+      }
+      const file = files.find(entry => entry.path === path)
+      if (!file) {
+        sendError(response, 404, 'Changed file not found')
+        return
+      }
+      sendJson(response, 200, { ...body, file, patch: file.binary ? null : commitDiff(bare, revision.commit, path) })
+      return
+    }
+    if (view === 'compare') {
+      const comparison = compareFiles(bare, base.commit, target.commit)
+      const compared = { ...body, revision: target, base }
+      if (path) {
+        const file = comparison.files.find(entry => entry.path === path)
+        if (!file) {
+          sendError(response, 404, 'Changed file not found')
+          return
+        }
+        sendJson(response, 200, { ...compared, file,
+          patch: file.binary ? null : compareDiff(bare, base.commit, target.commit, path) })
+        return
+      }
+      const { commits, total } = compareCommits(bare, base.commit, target.commit)
+      sendJson(response, 200, { ...compared, commits, totalCommits: total, files: comparison.files,
+        totalFiles: comparison.total, truncated: comparison.truncated })
+      return
+    }
+    if (view === 'blob') {
+      const file = filePreview(bare, revision.commit, path, gitBase)
+      if (!file) {
+        sendError(response, 404, 'File not found')
+        return
+      }
+      sendJson(response, 200, { ...body, file })
+      return
+    }
+
+    const listing = listTree(bare, revision.commit, path)
+    if (!listing) {
+      if (!path) throw new Error('Cannot list the published repository root')
+      sendError(response, 404, 'Directory not found')
+      return
+    }
+    if (view === 'overview') body.readme = readReadme(bare, revision.commit, gitBase)
+    sendJson(response, 200, { ...body, ...listing })
+  } catch (error) {
+    console.error(error.message)
+    sendError(response, 503, 'Published Git data unavailable')
+  }
+}

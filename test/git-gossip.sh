@@ -1,7 +1,6 @@
 #!/bin/sh
 set -eu
 apds=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-anbot=${ANBOT_TEST_REPO:-"$apds/../anbot"}
 scratch=$(mktemp -d)
 source_pid=
 peer_pid=
@@ -30,7 +29,7 @@ printf 'initial\n' > "$scratch/checkout/file.txt"
 git -C "$scratch/checkout" add file.txt
 git -C "$scratch/checkout" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm initial
 publish() {
-  ANBOT_APDS_ORIGIN="$source_origin" node "$anbot/anbot.mjs" publish \
+  ANBOT_APDS_ORIGIN="$source_origin" node "$apds/cli/apds.mjs" publish \
     --data "$scratch/anbot" --source "$scratch/checkout" --branch main
 }
 publish > "$scratch/initial.json"
@@ -55,7 +54,7 @@ done
 kill "$source_pid"
 wait "$source_pid" 2>/dev/null || :
 source_pid=
-ANBOT_APDS_ORIGIN="$peer_origin" node "$anbot/anbot.mjs" sync --data "$scratch/replica" \
+ANBOT_APDS_ORIGIN="$peer_origin" node "$apds/cli/apds.mjs" sync --data "$scratch/replica" \
   --peer "ws://127.0.0.1:$peer_port" --repo "$repo" | node -e '
   const result = JSON.parse(require("node:fs").readFileSync(0))
   if (result.updateId !== require(process.argv[1]).updateId || result.fetched !== 0) process.exit(1)

@@ -5,9 +5,19 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node test/shared-cache-case.mjs && node test/shared-pending-case.mjs && node --test test/storage-boundary.mjs test/relay-interop.mjs test/relay-rebuild.mjs test/image-gossip.mjs"
+    "test": "node test/shared-cache-case.mjs && node test/shared-pending-case.mjs && node --test test/storage-boundary.mjs test/relay-interop.mjs test/relay-rebuild.mjs test/image-gossip.mjs",
+    "test:cli": "sh cli/test/core-imports.sh && sh cli/test/store.sh && sh cli/test/media.sh && sh cli/test/apds-git.sh"
   },
   "dependencies": {
     "ws": "^8.23.1"
+  },
+  "name": "apds",
+  "version": "0.1.0",
+  "bin": {
+    "apds": "cli/apds.mjs"
+  },
+  "optionalDependencies": {
+    "trystero": "0.27.0",
+    "werift": "0.27.0"
   }
 }

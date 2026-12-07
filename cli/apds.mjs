@@ -1,0 +1,1078 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process'
+import { createReadStream, existsSync, mkdirSync, openAsBlob, readFileSync, realpathSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { pipeline } from 'node:stream/promises'
+import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { parseArgs } from 'node:util'
+import {
+  checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
+  resolveRefCommit, resolveRevision, selectedRepository
+} from './repository.mjs'
+import {
+  createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
+  persist, readRecordAuthor, recordPath, requireThat, syncDirectory
+} from './storage.mjs'
+import {
+  base64Decode, base64Encode, decodeHash, maxManifest, parseJson, recordAuthor, utf8Encode, verifyBlock
+} from './core.mjs'
+import { postTips } from './chain.mjs'
+import { pushAuth, pushWithIdentity } from './push-auth.mjs'
+import { receivePush } from './receive.mjs'
+import { receivePost } from './post-http.mjs'
+import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
+import { publishingContext, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
+import { createPost, verifySocialRecord } from './social.mjs'
+import { describeMedia, mediaMime, requireMediaBudget, uploadMedia } from './media.mjs'
+import { isPostMediaUpload, mediaStore } from './media-store.mjs'
+import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
+import { avatarStore } from './avatar-store.mjs'
+import { serveWiredoveImage } from './wiredove-image.mjs'
+import { verifyGitRecord } from './git-records.mjs'
+import { wiredoveGossip } from './wiredove-http.mjs'
+import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
+import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
+import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
+import { openReplicationRoom } from './vendor/apds/trystero.mjs'
+import { describeRepositories, withGitPeers } from './peer-git.mjs'
+import { serveGitRead } from './git-read-http.mjs'
+
+
+const help = `Usage:
+  apds relay   Start the Node relay (requires APDS_DATA_DIR)
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--host HOST] [--port PORT]
+  apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
+  apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
+  apds serve   --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID [--sync-interval SECONDS]
+  apds discover --peer WS_URL [--peer WS_URL ...]
+  apds discover --trystero-room ROOM
+  apds sync    --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID
+  apds sync    --data DIR --url NODE_URL [--wiredove [--since MS]]
+  apds sync    --data DIR --trystero-room ROOM --trystero-repo ID
+  apds serve   --data DIR --trystero-room ROOM [--trystero-repo ID] [--sync-interval SECONDS]
+  apds identity --data DIR
+  apds post    --data DIR [--text TEXT] [--media FILE] [--reply-to POST_ID] [--url NODE_URL]
+  apds post    --data DIR --id POST_ID --url NODE_URL
+  apds media   --data DIR --id POST_ID [--index 1]
+  apds profile --data DIR --url NODE_URL --name NAME [--avatar FILE | --remove-avatar]
+  apds follow  --data DIR --author KEY
+  apds unfollow --data DIR --author KEY
+  apds follows --data DIR
+
+The default listen address is 127.0.0.1:8787. The data directory's parent must exist.
+With --sync-from, the server pulls from the peer on a loop, every 60 seconds
+unless --sync-interval says otherwise, and bootstraps from the peer when the
+data directory holds no selection yet.`
+
+function serveGit(request, response, bare, endpoint, query, write = false) {
+  const child = spawn('git', [...gitOptions, '-c', `http.receivepack=${write}`, 'http-backend'], {
+    env: {
+      ...gitEnv,
+      GIT_PROJECT_ROOT: dirname(bare),
+      GIT_HTTP_EXPORT_ALL: '1',
+      PATH_INFO: `/${basename(bare)}${endpoint}`,
+      REQUEST_METHOD: request.method,
+      QUERY_STRING: query,
+      CONTENT_TYPE: request.headers['content-type'] ?? '',
+      CONTENT_LENGTH: request.headers['content-length'] ?? '',
+      HTTP_GIT_PROTOCOL: request.headers['git-protocol'] ?? '',
+      REMOTE_ADDR: request.socket.remoteAddress ?? ''
+    },
+    stdio: ['pipe', 'pipe', 'inherit']
+  })
+
+  function fail() {
+    if (response.headersSent) response.destroy()
+    else response.writeHead(502).end('Git backend failed\n')
+    child.kill()
+  }
+
+  let headers = Buffer.alloc(0)
+  child.stdout.on('data', function readHeaders(chunk) {
+    headers = Buffer.concat([headers, chunk])
+    const end = headers.indexOf('\r\n\r\n')
+    if (end === -1) {
+      if (headers.length > 16384) fail()
+      return
+    }
+    try {
+      let status = 200
+      for (const line of headers.subarray(0, end).toString('latin1').split('\r\n')) {
+        const colon = line.indexOf(':')
+        requireThat(colon > 0, 'Invalid Git backend header')
+        const name = line.slice(0, colon)
+        const value = line.slice(colon + 1).trim()
+        if (name.toLowerCase() === 'status') status = Number(value.split(' ')[0])
+        else response.setHeader(name, value)
+      }
+      response.writeHead(status)
+      child.stdout.off('data', readHeaders)
+      const body = headers.subarray(end + 4)
+      if (!response.write(body)) {
+        child.stdout.pause()
+        response.once('drain', () => child.stdout.resume())
+      }
+      child.stdout.pipe(response)
+    } catch {
+      fail()
+    }
+  })
+  child.on('error', fail)
+  child.on('close', () => {
+    if (!response.headersSent) fail()
+  })
+  child.stdin.on('error', error => {
+    if (error.code !== 'EPIPE') fail()
+  })
+  response.on('close', () => {
+    if (!response.writableFinished) child.kill()
+  })
+  request.on('error', () => child.kill())
+  request.pipe(child.stdin)
+}
+
+// Raw file bytes are never served as executable HTML: text types stay
+// text/plain, and a sandbox policy neuters anything the browser might
+// otherwise run if the URL is opened directly.
+function rawContentType(path) {
+  const extension = path.split('.').at(-1)?.toLowerCase()
+  return {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+    webp: 'image/webp', svg: 'image/svg+xml'
+  }[extension] ??
+    (['md', 'markdown', 'txt', 'json', 'css', 'js', 'xml', 'html', 'htm', 'csv'].includes(extension)
+      ? 'text/plain; charset=utf-8' : 'application/octet-stream')
+}
+
+function serveRaw(response, blob, path) {
+  response.writeHead(200, {
+    'Content-Type': rawContentType(path), 'Cache-Control': 'no-store',
+    'Content-Security-Policy': 'sandbox', 'X-Content-Type-Options': 'nosniff'
+  }).end(blob.bytes)
+}
+
+// A peer node URL: HTTPS, or HTTP on loopback, with no userinfo, query,
+// or fragment. Only the origin is used, so a clone URL works too.
+function parseNodeUrl(value) {
+  const remote = new URL(value)
+  requireThat((remote.protocol === 'https:' ||
+    (remote.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(remote.hostname))) &&
+    !remote.username && !remote.password && !remote.search && !remote.hash,
+  'Use an HTTPS node URL or local loopback URL')
+  return remote
+}
+
+// The poll cursor is opaque to clients: the unpadded Base64url form of the
+// JSON array [payloadTimestamp, recordId] of the last record served. The
+// (timestamp, id) pair orders records totally and survives restarts with
+// no server-side index, because both values come from verified records.
+const pollPageSize = 100
+
+function encodeCursor(timestamp, id) {
+  return base64Encode(utf8Encode(JSON.stringify([timestamp, id])), true)
+}
+
+function decodeCursor(since) {
+  const decoded = parseJson(base64Decode(since, true))
+  requireThat(Array.isArray(decoded) && decoded.length === 2 &&
+    Number.isSafeInteger(decoded[0]) && typeof decoded[1] === 'string', 'Invalid poll cursor')
+  return decoded
+}
+
+function compareRecords(a, b) {
+  return (a.timestamp - b.timestamp) ||
+    (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)
+}
+
+async function pollRecords(root, cursor) {
+  const [records, posts, selection] = await Promise.all([
+    listVerifiedRecords(root), listVerifiedPosts(root), createFsStore(root).getSelection()
+  ])
+  const byId = new Map(records.map(entry => [entry.record.id, entry]))
+  const visible = new Set([selection.repoId])
+  for (let id = selection.updateId; id != null;) {
+    requireThat(!visible.has(id) && byId.has(id), 'Incomplete selected update history')
+    visible.add(id)
+    id = byId.get(id).body.previous ?? null
+  }
+  for (const post of await readPushAnnouncements(root)) {
+    if (post.receiptId) visible.add(post.receiptId)
+  }
+  const shared = records.filter(({ record }) =>
+    visible.has(record.id))
+  const approved = posts.filter(({ post }) => post.wiredove)
+  const verified = [...new Map([...shared, ...approved].map(entry => [entry.record.id, entry])).values()]
+  verified.sort(compareRecords)
+  const after = cursor
+    ? verified.filter(({ record, timestamp }) =>
+      timestamp > cursor[0] || (timestamp === cursor[0] && record.id > cursor[1]))
+    : verified
+  const page = after.slice(0, pollPageSize)
+  const last = page.at(-1)
+  return {
+    records: page.map(({ record }) => record),
+    nextSince: last ? encodeCursor(last.timestamp, last.record.id) : null
+  }
+}
+
+async function servePoll(root, response, query) {
+  const since = new URLSearchParams(query).get('since')
+  let cursor = null
+  try {
+    if (since) cursor = decodeCursor(since)
+  } catch {
+    response.writeHead(400).end('Invalid poll cursor\n')
+    return
+  }
+  try {
+    const page = await pollRecords(root, cursor)
+    response.writeHead(200, {
+      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    }).end(JSON.stringify(page))
+  } catch (error) {
+    console.error(error.message)
+    response.writeHead(503).end('Publication unavailable\n')
+  }
+}
+
+// Broadcast a pushed update and its receipt to live subscribers, so a peer
+// learns of the push without waiting for its next sync tick.
+async function broadcastPush(live, root, updateId) {
+  if (!live || !updateId) return
+  const store = createFsStore(root)
+  const updateBytes = await store.getRecord(updateId)
+  if (!updateBytes) return
+  const update = parseJson(updateBytes)
+  live.broadcast(update.signature, update.content)
+  const { body } = await verifyGitRecord(update, recordAuthor(update))
+  if (!body.pushId) return
+  const receiptBytes = await store.getRecord(body.pushId)
+  if (!receiptBytes) return
+  const receipt = parseJson(receiptBytes)
+  live.broadcast(receipt.signature, receipt.content)
+}
+
+// The heads cursor is opaque to clients: the unpadded Base64url form of
+// the JSON array [author, id] of the last tip served. The (author, id)
+// pair orders the inventory totally and survives restarts with no
+// server-side index, because both values come from verified posts.
+const headsPageSize = 100
+
+function encodeHeadsCursor(author, id) {
+  return base64Encode(utf8Encode(JSON.stringify([author, id])), true)
+}
+
+function decodeHeadsCursor(after) {
+  const decoded = parseJson(base64Decode(after, true))
+  requireThat(Array.isArray(decoded) && decoded.length === 2 &&
+    typeof decoded[0] === 'string' && typeof decoded[1] === 'string', 'Invalid heads cursor')
+  decodeHash(decoded[0], 32)
+  decodeHash(decoded[1], 32)
+  return decoded
+}
+
+// Public paginated inventory of all authors' public post tips
+// (SYNC_IMPLEMENTATION_WORK_ORDER.md §3): every tip, including forks and
+// independent legacy roots, ordered by (author, ID). Profiles are posts
+// and are included; git announcements are records, not posts, and are
+// outside this inventory. All stored posts are public — there is no
+// pending or private post store — so every verified held post is listed.
+async function serveHeads(root, response, query) {
+  const after = new URLSearchParams(query).get('after')
+  let cursor = null
+  try {
+    if (after) cursor = decodeHeadsCursor(after)
+  } catch {
+    response.writeHead(400).end('Invalid heads cursor\n')
+    return
+  }
+  try {
+    const tips = postTips((await listVerifiedPosts(root)).map(({ post }) => post))
+    const page = cursor ? tips.filter(({ author, id }) =>
+      author > cursor[0] || (author === cursor[0] && id > cursor[1])) : tips
+    const entries = page.slice(0, headsPageSize)
+    const last = entries.at(-1)
+    response.writeHead(200, {
+      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    }).end(JSON.stringify({
+      heads: entries,
+      nextAfter: page.length > entries.length && last ? encodeHeadsCursor(last.author, last.id) : null
+    }))
+  } catch (error) {
+    console.error(error.message)
+    response.writeHead(503).end('Heads unavailable\n')
+  }
+}
+
+// Direct retrieval of one verified public post by its canonical unpadded
+// Base64url record ID (SYNC_IMPLEMENTATION_WORK_ORDER.md §3). Returns the
+// exact signed JSON envelope. Unknown, malformed, pending, and rejected
+// IDs all return the same 404; corrupt stored bytes return 503 with no
+// bytes.
+async function servePostById(root, response, pathId) {
+  let id
+  try {
+    id = base64Encode(decodeHash(pathId, 32, true))
+  } catch {
+    response.writeHead(404).end('Unknown post\n')
+    return
+  }
+  try {
+    const bytes = await createFsStore(root).getPost(id)
+    if (bytes === undefined) {
+      response.writeHead(404).end('Unknown post\n')
+      return
+    }
+    const record = parseJson(bytes)
+    requireThat(record?.id === id, 'Stored post does not match its record ID')
+    await verifySocialRecord(record)
+    response.writeHead(200, {
+      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*'
+    }).end(bytes)
+  } catch (error) {
+    console.error(error.message)
+    response.writeHead(503).end('Post unavailable\n')
+  }
+}
+
+async function readBlock(root, hash) {
+  const bytes = await createFsStore(root).getBlock(hash, maxManifest)
+  if (bytes !== undefined) requireThat(await verifyBlock(bytes, hash), 'Corrupt AndFS block')
+  return bytes
+}
+
+async function serveBlock(root, response, hash) {
+  try {
+    const bytes = await readBlock(root, hash)
+    if (bytes === undefined) {
+      response.writeHead(404).end('Unknown block\n')
+      return
+    }
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Access-Control-Allow-Origin': '*'
+    }).end(bytes)
+  } catch (error) {
+    if (error.message === 'Invalid encoding') {
+      response.writeHead(404).end('Unknown block\n')
+      return
+    }
+    console.error(error.message)
+    response.writeHead(503).end('Block unavailable\n')
+  }
+}
+
+function parseWebPath(rest) {
+  const trimmed = rest.replace(/\/+$/, '')
+  if (!trimmed) return ''
+  const segments = []
+  for (const raw of trimmed.split('/')) {
+    let segment
+    try {
+      segment = decodeURIComponent(raw)
+    } catch {
+      return null
+    }
+    if (!segment || segment === '.' || segment === '..' ||
+      segment.includes('/') || segment.includes('\0')) return null
+    segments.push(segment)
+  }
+  return segments.join('/')
+}
+
+// Scoped byte URLs stay available to Wiredove and existing download links.
+function matchRawRoute(pathname, repoHash) {
+  const scoped = /^\/git\/([A-Za-z0-9_-]+)(?:\/commit\/([0-9a-f]{40}))?\/raw\/(.+)$/.exec(pathname)
+  if (!scoped || !repoHash.startsWith(scoped[1])) return null
+  return { commit: scoped[2], path: parseWebPath(scoped[3]) }
+}
+
+async function serveRawPost(root, query, response) {
+  const headers = { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' }
+  const id = new URLSearchParams(query).get('post')
+  try {
+    recordPath(id)
+  } catch {
+    response.writeHead(404, headers).end('Post not found\n')
+    return
+  }
+  try {
+    const stored = await createFsStore(root).getPost(id)
+    let record
+    if (stored) {
+      record = parseJson(stored)
+      const post = await verifySocialRecord(record)
+      requireThat(post.id === id, 'Stored post does not match its record ID')
+      if (!post.wiredove) record = undefined
+    }
+    if (!record) {
+      response.writeHead(404, headers).end('Post not found\n')
+      return
+    }
+    response.writeHead(200, {
+      ...headers, 'Content-Type': 'application/json; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff'
+    }).end(JSON.stringify({ id: record.id, signature: record.signature, content: record.content }, null, 2) + '\n')
+  } catch (error) {
+    console.error(error.message)
+    response.writeHead(503, headers).end('Post unavailable\n')
+  }
+}
+
+async function runServer(root, identity, host, port, baseUrl, enablePush, pushOrigin, wiredoveMediaOrigin, live = null) {
+  const verified = new Map()
+  const { repoId } = await selectedRepository(root, verified)
+  const repoHash = recordPath(repoId)
+  const gitBase = `/git/${repoHash}`
+  const publisher = await readRecordAuthor(root, repoId)
+  const displayOrigin = new URL(pushOrigin ?? baseUrl).origin
+  const auth = enablePush && pushAuth(displayOrigin, repoId)
+  const avatars = avatarStore(root, displayOrigin)
+  const media = mediaStore(root, displayOrigin, wiredoveMediaOrigin)
+  const repoRecord = parseJson(await createFsStore(root).getRecord(repoId))
+  const repoMessage = await verifyGitRecord(repoRecord, publisher)
+  requireThat(repoMessage.id === repoId && repoMessage.body.type === 'git-repo', 'Invalid repository record')
+  const wiredove = wiredoveGossip(root, media, avatars,
+    { record: repoRecord, post: repoMessage, timestamp: repoMessage.timestamp },
+    { onStored: record => live?.broadcast(record.signature, record.content) })
+  let receiving = false
+
+  const server = createServer(async (request, response) => {
+    const [pathname, query = ''] = request.url.split('?', 2)
+    if (pathname === '/gossip' && request.method === 'POST') {
+      await wiredove.gossip(request, response)
+      return
+    }
+    const attachment = /^\/(uploads|media)\/([A-Za-z0-9_-]{43})\/([A-Za-z0-9_-]{43})$/.exec(pathname)
+    if (attachment?.[1] === 'uploads' && request.method === 'PUT' && !query) {
+      const target = (await isPostMediaUpload(request)) ? media : avatars
+      await target.upload(request, response, attachment[2], attachment[3])
+      return
+    }
+    if (attachment?.[1] === 'media' && ['GET', 'HEAD'].includes(request.method) && !query) {
+      if (!await media.serve(request, response, attachment[2], attachment[3])) {
+        await avatars.serve(request, response, attachment[2], attachment[3])
+      }
+      return
+    }
+    if (request.method === 'POST' && pathname === '/profiles' && !query) {
+      const stored = await receivePost(root, request, response, verifyProfile, avatars.requireStaged)
+      if (stored) live?.broadcast(stored.signature, stored.content)
+      return
+    }
+    if (request.method === 'POST' && pathname === '/posts' && !query) {
+      const stored = await receivePost(root, request, response, undefined, media.requireStaged)
+      if (stored) live?.broadcast(stored.signature, stored.content)
+      return
+    }
+    if (request.method === 'GET') {
+      if (pathname.startsWith('/api/git/')) {
+        await serveGitRead(root, verified, repoId, repoHash, pathname, query, response)
+        return
+      }
+      if (pathname === '/wiredove/image') {
+        const params = new URLSearchParams(query)
+        await serveWiredoveImage(root, response, params.get('id'), params.get('hash'), wiredoveMediaOrigin)
+        return
+      }
+      if (pathname === '/profiles') {
+        let author
+        try {
+          author = validateAuthor(new URLSearchParams(query).get('author'))
+        } catch {
+          response.writeHead(400).end('Invalid author key\n')
+          return
+        }
+        try {
+          const profiles = (await readFeed(root)).filter(post => post.type === 'profile' && post.wiredove)
+          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            .end(JSON.stringify(selectProfiles(profiles).get(author) ?? null))
+        } catch (error) {
+          console.error(error.message)
+          response.writeHead(503).end('Profile unavailable\n')
+        }
+        return
+      }
+      if (pathname === '/sync/status') {
+        try {
+          const selection = await createFsStore(root).getSelection()
+          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            .end(JSON.stringify({
+              selection: selection
+                ? { repoId: selection.repoId, ref: selection.ref, updateId: selection.updateId }
+                : null
+            }))
+        } catch (error) {
+          console.error(error.message)
+          response.writeHead(503).end('Sync status unavailable\n')
+        }
+        return
+      }
+      if (pathname === '/raw') {
+        await serveRawPost(root, query, response)
+        return
+      }
+      if (pathname === '/gossip/heads') {
+        await serveHeads(root, response, query)
+        return
+      }
+      const postById = /^\/posts\/([A-Za-z0-9_-]{43})$/.exec(pathname)
+      if (postById) {
+        await servePostById(root, response, postById[1])
+        return
+      }
+      if (pathname === '/gossip/poll') {
+        const since = new URLSearchParams(query).get('since')
+        if (/^(0|[1-9][0-9]{0,15})$/.test(since ?? '') && Number.isSafeInteger(Number(since))) {
+          await wiredove.poll(response, Number(since))
+        } else {
+          await servePoll(root, response, query)
+        }
+        return
+      }
+      const wiredoveBlock = /^\/blobs\/([A-Za-z0-9_-]{43})$/.exec(pathname)
+      if (wiredoveBlock) {
+        await wiredove.blob(response, wiredoveBlock[1])
+        return
+      }
+      const block = /^\/blocks\/([A-Za-z0-9_-]+)$/.exec(pathname)
+      if (block) {
+        if (query) {
+          const scope = new URLSearchParams(query)
+          const record = scope.get('post')
+          const attachmentId = scope.get('media')
+          if (!/^[A-Za-z0-9_-]{43}$/.test(record) || !/^[A-Za-z0-9_-]{43}$/.test(attachmentId)) {
+            response.writeHead(404).end('Unknown block\n')
+          } else {
+            await media.block(response, block[1], record, attachmentId)
+          }
+        } else {
+          await serveBlock(root, response, block[1])
+        }
+        return
+      }
+      const route = matchRawRoute(pathname, repoHash)
+      if (route) {
+        try {
+          const selected = await selectedRepository(root, verified)
+          requireThat(selected.repoId === repoId, 'The served repository ID changed')
+          let commit = route.commit
+          if (!commit) {
+            const rev = new URLSearchParams(query).get('rev')
+            try {
+              commit = rev === null ? resolveRefCommit(selected.bare, selected.ref)
+                : resolveRevision(selected.bare, rev)?.hash
+            } catch {
+              response.writeHead(400).end('Invalid revision\n')
+              return
+            }
+          }
+          const blob = commit && route.path && readBlobBytes(selected.bare, commit, route.path)
+          if (!blob) response.writeHead(404).end('File not found\n')
+          else if (blob.tooLarge) response.writeHead(413).end('File is too large to download\n')
+          else serveRaw(response, blob, route.path)
+        } catch (error) {
+          console.error(error.message)
+          if (!response.headersSent) response.writeHead(503).end('Publication unavailable\n')
+        }
+        return
+      }
+    }
+    const [, repositoryPath, endpoint] =
+      /^(.+\.git)(\/(?:info\/refs|git-upload-pack|git-receive-pack|anbot-auth))$/.exec(pathname) ?? []
+    const prefix = /^\/git\/([A-Za-z0-9_-]+)\.git$/.exec(repositoryPath)?.[1]
+    // This node exposes one repository, so every matching prefix is unique.
+    const matches = prefix && repoHash.startsWith(prefix)
+    const advertise = request.method === 'GET' && endpoint === '/info/refs'
+    const readAdvertisement = advertise && query === 'service=git-upload-pack'
+    const writeAdvertisement = advertise && query === 'service=git-receive-pack'
+    const upload = request.method === 'POST' && endpoint === '/git-upload-pack' && !query
+    const receive = request.method === 'POST' && endpoint === '/git-receive-pack' && !query
+    const authenticate = ['GET', 'POST'].includes(request.method) && endpoint === '/anbot-auth' && !query
+    const write = writeAdvertisement || receive
+    if (!matches || (!readAdvertisement && !upload && !(auth && (write || authenticate)))) {
+      response.writeHead(404).end('Unknown Git endpoint\n')
+      return
+    }
+
+    try {
+      if (authenticate) {
+        await auth.challenge(request, response)
+        return
+      }
+      if (write && !auth.authorized(request)) {
+        response.writeHead(403).end('Push access denied\n')
+        return
+      }
+      if (receive) {
+        if (receiving) {
+          response.writeHead(503).end('Another push is in progress. Retry shortly.\n')
+          return
+        }
+        receiving = true
+        try {
+          const pushed = await receivePush(root, identity, request, response, () => auth.authorized(request))
+          try {
+            await broadcastPush(live, root, pushed?.updateId)
+          } catch (error) {
+            console.error(`live broadcast failed: ${error.message}`)
+          }
+        } finally {
+          receiving = false
+        }
+        return
+      }
+      const selected = await selectedRepository(root, verified)
+      requireThat(selected.repoId === repoId, 'The served repository ID changed')
+      serveGit(request, response, selected.bare, endpoint, query, write)
+    } catch (error) {
+      console.error(error.message)
+      response.writeHead(503).end('Publication unavailable\n')
+    }
+  })
+  server.on('error', error => {
+    console.error(error.message)
+    process.exitCode = 1
+  })
+  if (live) await attachLiveServer(server, live)
+  server.listen(port, host, () => console.log(baseUrl + clonePath(repoId)))
+}
+
+function peerRepoId(id) {
+  if (id.length === 43) {
+    decodeHash(id, 32, true)
+    return id
+  }
+  return recordPath(id)
+}
+
+function trysteroRoom(name, read) {
+  requireThat(/^[A-Za-z0-9_-]{1,128}$/.test(name), 'Invalid Trystero room name')
+  const rawIce = process.env.ANBOT_TRYSTERO_ICE_SERVERS
+  const iceServers = rawIce ? parseJson(rawIce) : undefined
+  requireThat(iceServers === undefined || Array.isArray(iceServers),
+    'ANBOT_TRYSTERO_ICE_SERVERS must be an array')
+  return openReplicationRoom(name, {
+    iceServers,
+    password: process.env.ANBOT_TRYSTERO_PASSWORD || undefined,
+    relayUrls: process.env.ANBOT_TRYSTERO_RELAYS?.split(',').map(url => url.trim()).filter(Boolean),
+    maxBlockBytes: maxManifest,
+    read
+  })
+}
+
+async function pullFromRoom(root, room, expectedRepo) {
+  return pullFromPeer(root, undefined, { transport: await room.connect(expectedRepo), expectedRepo })
+}
+
+async function pullFromWebSocket(root, addresses, repo) {
+  return withGitPeers(addresses, async peers =>
+    pullFromPeer(root, undefined, { transport: await peers.transport(repo), expectedRepo: repo }))
+}
+
+async function main() {
+  const [command, ...args] = process.argv.slice(2)
+  if (!command || command === '--help' || args.includes('--help')) {
+    console.log(help)
+    return
+  }
+  if (command === 'relay' && args.length === 0) {
+    await import('../serve-node.mjs')
+    return
+  }
+  requireThat(['publish', 'serve', 'push', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
+    'profile', 'media', 'discover'].includes(command), help)
+  const options = {
+    data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
+    port: { type: 'string', default: '8787' }
+  }
+  if (command === 'publish') {
+    Object.assign(options, {
+      source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' }
+    })
+  }
+  if (['sync', 'serve', 'discover'].includes(command)) {
+    options['trystero-room'] = { type: 'string' }
+    options['trystero-repo'] = { type: 'string' }
+  }
+  if (command === 'serve') {
+    options['enable-push'] = { type: 'boolean' }
+    // Keep accepting the old flag for existing service configurations.
+    options.headless = { type: 'boolean' }
+    // Accept the former opt-in so existing service configurations can upgrade.
+    options['wiredove-home'] = { type: 'boolean' }
+    options['push-origin'] = { type: 'string' }
+    options['sync-from'] = { type: 'string' }
+    options['wiredove-media-origin'] = { type: 'string' }
+    options['sync-interval'] = { type: 'string' }
+  }
+  if (command === 'push') {
+    Object.assign(options, {
+      source: { type: 'string', default: '.' },
+      branch: { type: 'string', default: 'main' },
+      url: { type: 'string' }
+    })
+  }
+  if (command === 'post') {
+    options.text = { type: 'string' }
+    options.media = { type: 'string', multiple: true }
+    options['reply-to'] = { type: 'string' }
+    options.id = { type: 'string' }
+    options.url = { type: 'string' }
+    options.wiredove = { type: 'boolean' }
+  }
+  if (command === 'sync') {
+    options.url = { type: 'string' }
+    options.wiredove = { type: 'boolean' }
+    options.since = { type: 'string' }
+  }
+  if (command === 'profile') {
+    options.name = { type: 'string' }
+    options.avatar = { type: 'string' }
+    options['remove-avatar'] = { type: 'boolean' }
+    options.url = { type: 'string' }
+  }
+  if (command === 'media') {
+    options.id = { type: 'string' }
+    options.index = { type: 'string', default: '1' }
+  }
+  if (command === 'follow' || command === 'unfollow') {
+    options.author = { type: 'string' }
+  }
+  if (['sync', 'serve', 'discover'].includes(command)) options.peer = { type: 'string', multiple: true }
+  if (['sync', 'serve'].includes(command)) options.repo = { type: 'string' }
+  const { values } = parseArgs({ args, options })
+  if (command === 'discover') {
+    const roomName = values['trystero-room']
+    requireThat(Boolean(values.peer?.length) !== Boolean(roomName) && !values['trystero-repo'],
+      'Choose WebSocket peers or a Trystero room')
+    if (roomName) {
+      const room = await trysteroRoom(roomName)
+      try { console.log(JSON.stringify(await describeRepositories(await room.discover()))) }
+      finally { await room.close() }
+    } else {
+      console.log(JSON.stringify(await withGitPeers(values.peer, peers => peers.discover())))
+    }
+    return
+  }
+
+  requireThat(values.data, '--data is required')
+  const data = resolve(values.data)
+  const parent = realpathSync(dirname(data))
+  const root = existsSync(data) ? realpathSync(data) : resolve(parent, basename(data))
+  if (command === 'identity') {
+    initializeStore(root, dirname(root))
+    console.log((await loadIdentity(root, true)).author)
+    return
+  }
+  if (command === 'media') {
+    requireThat(values.id && /^[1-4]$/.test(values.index), 'Supply --id and optionally --index 1 through 4')
+    const bytes = await createFsStore(root).getPost(values.id)
+    requireThat(bytes, 'Post not found')
+    const post = await verifySocialRecord(parseJson(bytes))
+    const item = post.media?.[Number(values.index) - 1]
+    requireThat(post.id === values.id && item, 'Attachment not found')
+    await pipeline(mediaStore(root).file(post, item), process.stdout)
+    return
+  }
+  if (command === 'profile') {
+    requireThat(values.name && values.url, '--name and --url are required')
+    requireThat(!values.avatar || !values['remove-avatar'], 'Choose --avatar or --remove-avatar')
+    const remote = parseNodeUrl(values.url)
+    const identity = await loadIdentity(root)
+    const currentUrl = new URL('/profiles?author=' + encodeURIComponent(identity.author), remote.origin)
+    const response = await fetch(currentUrl, { redirect: 'error', signal: AbortSignal.timeout(15000) })
+    requireThat(response.ok, 'Could not read the current profile')
+    const current = await response.json()
+    let bytes, avatar = null
+    if (values.avatar) {
+      const extension = values.avatar.split('.').at(-1).toLowerCase()
+      const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' }[extension]
+      requireThat(mime, 'Use a JPEG, PNG, or WebP avatar')
+      const file = createReadStream(values.avatar, { end: maxAvatarBytes })
+      const parts = []
+      for await (const chunk of file) parts.push(chunk)
+      bytes = Buffer.concat(parts)
+      avatar = await describeAvatar(bytes, mime)
+    } else if (!values['remove-avatar'] && current?.avatar) {
+      const photo = await fetch(new URL(avatarPath(current), remote.origin), {
+        redirect: 'error', signal: AbortSignal.timeout(10000)
+      })
+      requireThat(photo.ok && Number(photo.headers.get('content-length')) === current.avatar.size &&
+        current.avatar.size <= maxAvatarBytes, 'Current photo unavailable. Choose --avatar or --remove-avatar.')
+      const parts = []
+      let size = 0
+      for await (const chunk of photo.body) {
+        size += chunk.length
+        requireThat(size <= maxAvatarBytes, 'Current photo exceeds its allowed size')
+        parts.push(chunk)
+      }
+      bytes = Buffer.concat(parts)
+      avatar = await describeAvatar(bytes, current.avatar.mime)
+      requireThat(avatar.id === current.avatar.id, 'Current photo did not verify')
+    }
+    const { previous } = await publishingContext(root, identity.author)
+    const record = await createProfile(identity, values.name.trim(), avatar, previous ?? (current?.wiredove ? current.id : null))
+    await stagePost(root, record)
+    console.log(JSON.stringify(await sendProfile(identity, { record, avatar, bytes }, remote.origin)))
+    return
+  }
+  if (command === 'follow' || command === 'unfollow') {
+    requireThat(values.author, '--author is required')
+    const author = validateAuthor(values.author)
+    initializeStore(root, dirname(root))
+    const result = command === 'follow'
+      ? followAuthor(root, author) : unfollowAuthor(root, author)
+    console.log(JSON.stringify(result))
+    return
+  }
+  if (command === 'follows') {
+    console.log(JSON.stringify(listFollows(root)))
+    return
+  }
+  if (command === 'push') {
+    requireThat(values.url, '--url is required')
+    const identity = await loadIdentity(root)
+    const pushed = await pushWithIdentity(identity, values.url, values.source, values.branch)
+    if (pushed) {
+      const { commit, repoId, origin, branch, subject } = pushed
+      const target = new URL(origin)
+      const repo = Buffer.from(repoId, 'base64').toString('base64url')
+      const revision = `#workspace/git/${repo}/commit?rev=${commit}`
+      const branchLabel = branch.replace(/[\\`]/g, '\\$&')
+      const summary = subject.replace(/[\\`*_\[\]<>]/g, '\\$&')
+      const id = await stageTextPost(root, identity, [
+        `Pushed [\`${commit}\`](${revision}) to \`${branchLabel}\`.`, summary
+      ].filter(Boolean).join('\n\n'))
+      try {
+        const status = await submitPost(root, identity, id, target)
+        console.log(JSON.stringify({ id, status }))
+      } catch (error) {
+        throw new Error(`Git push succeeded. ${error.message}. Retry the announcement with post --id ${id} --url ${target.origin}`)
+      }
+    }
+    return
+  }
+  if (command === 'post') {
+    const retry = values.id !== undefined
+    const paths = values.media ?? []
+    requireThat(paths.length <= 4, 'Choose up to four attachments')
+    requireThat(retry ? values.url && values.text === undefined && values['reply-to'] === undefined && !paths.length
+      : values.text !== undefined || paths.length, 'Supply --text or --media, or --id with --url to retry')
+    const remote = values.url === undefined ? null : new URL(values.url)
+    requireThat(!remote || ((remote.protocol === 'https:' ||
+      (remote.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(remote.hostname))) &&
+      !remote.username && !remote.password && !remote.search && !remote.hash),
+    'Use an HTTPS node URL or local loopback URL')
+    requireThat(!values.wiredove || remote, '--wiredove requires --url')
+    const identity = await loadIdentity(root)
+    const local = mediaStore(root, remote?.origin)
+    let id = values.id
+    if (paths.length) {
+      const files = [], attachments = []
+      for (const path of paths) {
+        const file = await openAsBlob(path)
+        files.push(file)
+        attachments.push(await describeMedia(file, basename(path), mediaMime(path)))
+      }
+      requireMediaBudget(attachments)
+      const record = await createPost(identity, values.text ?? '', values['reply-to'], attachments,
+        await publishingContext(root, identity.author, values['reply-to']))
+      for (const [index, item] of attachments.entries()) {
+        await local.stage(identity.author, record.id, item, files[index].stream())
+      }
+      await stagePost(root, record)
+      id = record.id
+    } else if (!retry) {
+      id = await stageTextPost(root, identity, values.text, values['reply-to'])
+    }
+    let status
+    if (values.wiredove) {
+      const bytes = readStagedPost(root, id) ?? await createFsStore(root).getPost(id)
+      requireThat(bytes, 'Local post not found')
+      const record = parseJson(bytes)
+      requireThat(record.id === id && record.signature.slice(0, 44) === identity.author,
+        'Post must be signed by this identity')
+      await sendWiredove(remote.origin, record)
+      status = 'published'
+    } else if (remote) {
+      try {
+        status = await submitPost(root, identity, id, remote, async (record, post) => {
+          for (const item of post.media ?? []) {
+            await uploadMedia(identity, record, item, local.file(post, item), remote.origin)
+          }
+        })
+      } catch (error) {
+        throw new Error(`${error.message}. Retry an existing local post with --id ${id} --url ${remote.origin}`)
+      }
+    }
+    if (!remote || status === 'published') {
+      const bytes = readStagedPost(root, id) ?? await createFsStore(root).getPost(id)
+      const record = parseJson(bytes)
+      const post = await verifySocialRecord(record)
+      await local.requireStaged(post)
+      await storePost(root, record)
+    }
+    console.log(JSON.stringify({ id, status }))
+    return
+  }
+  const roomName = values['trystero-room']
+  const trysteroRepo = values['trystero-repo']
+  requireThat(trysteroRepo === undefined || roomName, '--trystero-repo requires --trystero-room')
+  const expectedRepo = trysteroRepo === undefined ? undefined : peerRepoId(trysteroRepo)
+
+  const webSocketSync = Boolean(values.peer || values.repo)
+  if (webSocketSync) {
+    requireThat(values.peer?.length && values.repo && !roomName && !values.url && !values.wiredove &&
+      values.since === undefined && !values['sync-from'],
+    'Use --peer with --repo and without other replication sources')
+  }
+  const webSocketRepo = webSocketSync ? peerRepoId(values.repo) : undefined
+  if (command === 'sync' && webSocketSync) {
+    initializeStore(root, dirname(root))
+    await loadIdentity(root, true)
+    console.log(JSON.stringify(await pullFromWebSocket(root, values.peer, webSocketRepo)))
+    return
+  }
+
+  if (command === 'sync' && roomName !== undefined) {
+    requireThat(expectedRepo && values.url === undefined && !values.wiredove && values.since === undefined,
+      'Use --trystero-room and --trystero-repo together, without --url, --wiredove or --since')
+    initializeStore(root, dirname(root))
+    await loadIdentity(root, true)
+    const room = await trysteroRoom(roomName)
+    try {
+      console.log(JSON.stringify(await pullFromRoom(root, room, expectedRepo)))
+    } finally {
+      await room.close()
+    }
+    return
+  }
+
+  if (command === 'sync') {
+    requireThat(values.since === undefined || (values.wiredove && /^\d+$/.test(values.since)),
+      '--since requires --wiredove and a numeric cursor')
+    requireThat(values.url, '--url is required')
+    const remote = parseNodeUrl(values.url)
+    initializeStore(root, dirname(root))
+    await loadIdentity(root, true)
+    const result = values.wiredove ? await pullWiredove(createFsStore(root), remote.origin, {
+      since: Number(values.since ?? 0),
+      follows: readFollows(root),
+      admit(post) {
+        const directory = resolve(root, 'wiredove-sources')
+        mkdirSync(directory, { mode: 0o700, recursive: true })
+        syncDirectory(root)
+        persist(directory, recordPath(post.id), Buffer.from(remote.origin))
+      }
+    }) : await pullFromPeer(root, remote.origin)
+    console.log(JSON.stringify(result))
+    return
+  }
+  const port = Number(values.port)
+  requireThat(/^\d+$/.test(values.port) && port >= 1 && port <= 65535, 'Invalid port')
+  requireThat(/^[a-zA-Z0-9.-]+$/.test(values.host), 'Use an IPv4 address or hostname')
+  const baseUrl = `http://${values.host}:${port}`
+
+  if (command === 'serve') {
+    const syncFrom = values['sync-from'] && parseNodeUrl(values['sync-from']).origin
+    requireThat(!(syncFrom && expectedRepo), 'Choose one background sync source')
+    const syncing = Boolean(syncFrom || expectedRepo || webSocketSync)
+    const raw = values['sync-interval'] ?? '60'
+    requireThat(syncing || values['sync-interval'] === undefined,
+      '--sync-interval requires a replication source')
+    requireThat(/^\d+$/.test(raw), 'Invalid sync interval')
+    const intervalSeconds = Number(raw)
+    requireThat(intervalSeconds >= 1 && intervalSeconds <= 86400,
+      'Use a sync interval between 1 and 86400 seconds')
+    if (syncing) initializeStore(root, dirname(root))
+    const identity = await loadIdentity(root, syncing)
+    const live = createLiveHub()
+    let room
+    let stopSync
+    let stopLive
+    try {
+      if (roomName !== undefined) {
+        room = await trysteroRoom(roomName, {
+          async repository() {
+            const selection = await createFsStore(root).getSelection()
+            return selection ? recordPath(selection.repoId) : null
+          },
+          async inventory() {
+            const selection = await createFsStore(root).getSelection()
+            if (!selection) return []
+            const bytes = await createFsStore(root).getRecord(selection.repoId)
+            return bytes ? [parseJson(bytes)] : []
+          },
+          async poll(cursor) {
+            if (!(await createFsStore(root).getSelection())) throw new Error('Publication unavailable')
+            return pollRecords(root, cursor ? decodeCursor(cursor) : null)
+          },
+          async block(hash) {
+            const block = await readBlock(root, hash)
+            if (block === undefined) throw new Error('Unknown block')
+            return block
+          }
+        })
+      }
+      let pullPeer = () => pullFromPeer(root, syncFrom, { onStored: record => live.broadcast(record.signature, record.content) })
+      if (expectedRepo) pullPeer = () => pullFromRoom(root, room, expectedRepo)
+      if (webSocketSync) pullPeer = () => pullFromWebSocket(root, values.peer, webSocketRepo)
+      if (syncing && !(await createFsStore(root).getSelection())) await pullPeer()
+      await runServer(root, identity, values.host, port, baseUrl,
+        values['enable-push'], values['push-origin'],
+        values['wiredove-media-origin'] && parseNodeUrl(values['wiredove-media-origin']).origin,
+        live)
+      let requestSync
+      if (syncing) {
+        const loop = startSyncLoop({ pullPeer, intervalSeconds })
+        stopSync = loop.stop
+        requestSync = loop.requestPull
+      }
+      // A live subscription to the sync peer: pushes arrive over the
+      // WebSocket instead of waiting for the next loop tick. The loop
+      // stays as the fallback, and a (re)connect triggers a pull for
+      // catch-up from the persisted cursor.
+      if (syncFrom && requestSync) {
+        stopLive = startLiveSync({
+          root, url: syncFrom, requestPull: requestSync,
+          onStored: record => live.broadcast(record.signature, record.content)
+        })
+      }
+      if (room) {
+        const leave = async () => {
+          stopSync?.()
+          stopLive?.()
+          await room.close()
+        }
+        process.once('SIGTERM', () => void leave().finally(() => process.exit(143)))
+        process.once('SIGINT', () => void leave().finally(() => process.exit(130)))
+      }
+    } catch (error) {
+      await room?.close()
+      throw error
+    }
+    return
+  }
+
+  requireThat(values.source && values.branch, '--source and --branch are required')
+  const source = realpathSync(checkoutRoot(realpathSync(values.source)))
+  const fromSource = relative(source, root)
+  requireThat(fromSource === '..' || fromSource.startsWith('..' + sep) ||
+    isAbsolute(fromSource), 'Keep the data directory outside the source checkout')
+  initializeStore(root, dirname(root))
+  const identity = await loadIdentity(root, true)
+  const result = await publish(root, identity, source, values.branch, values.name ?? basename(source))
+  console.log(JSON.stringify({ ...result, cloneUrl: baseUrl + clonePath(result.repoId) }))
+}
+
+try {
+  await main()
+} catch (error) {
+  console.error(error.message)
+  process.exitCode = 1
+}
