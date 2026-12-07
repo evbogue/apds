@@ -1,5 +1,5 @@
 import { decodeHash, requireThat } from './core.mjs'
-import { profileMessage } from './profile.mjs'
+import { authorProfileFields, profileMessage } from './profile.mjs'
 import { createMessage, isProfileMessage, readMessage } from './wiredove-content.mjs'
 import { validateMediaList } from './media.mjs'
 
@@ -16,7 +16,7 @@ export async function createPost(identity, text, replyTo, media, context = {}) {
   const images = (media ?? []).filter(item => item.mime.startsWith('image/'))
     .map(item => `![${(item.alt ?? '').replace(/[\[\]\r\n]/g, '')}](/#${item.id})`)
   const metadata = {
-    name: context.name, image: context.image, previous: context.previous,
+    ...authorProfileFields(context), previous: context.previous,
     reply: replyTo, replyto: context.replyAuthor, anbot_media: media
   }
   if (audioVideo) Object.assign(metadata, {
@@ -41,7 +41,8 @@ export async function verifyWiredoveRecord(record) {
     : parsed.body
   return { ...message, text, markdown: parsed.body, replyTo: parsed.reply ?? parsed.replyHash,
     name: typeof parsed.name === 'string' ? parsed.name : undefined,
-    image: typeof parsed.image === 'string' ? parsed.image : undefined, edit: parsed.edit, media }
+    image: typeof parsed.image === 'string' ? parsed.image : undefined,
+    bio: typeof parsed.bio === 'string' ? parsed.bio : undefined, edit: parsed.edit, media }
 }
 
 export async function verifyPost(record) {

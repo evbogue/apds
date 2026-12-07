@@ -31,11 +31,21 @@ function validateProfile(body) {
   if (body.previous !== null) decodeHash(body.previous, 32)
 }
 
-export async function createProfile(identity, name, avatar, previous) {
+export function authorProfileFields(profile) {
+  return {
+    ...(typeof profile?.name === 'string' && profile.name.trim() && { name: profile.name }),
+    ...(typeof profile?.image === 'string' && { image: profile.image }),
+    ...(typeof profile?.bio === 'string' && { bio: profile.bio })
+  }
+}
+
+export async function createProfile(identity, name, avatar, previous, bio, image = '') {
+  requireThat(bio === undefined || (typeof bio === 'string' && bio.isWellFormed() && utf8Encode(bio).length <= 1024),
+    'Bio must be at most 1024 UTF-8 bytes')
   const body = { anbot: 1, type: 'profile', name, avatar, previous }
   validateProfile(body)
-  return createMessage(identity, { name, image: avatar ? '/#' + avatar.id : '',
-    anbot_avatar: avatar, previous }, '')
+  return createMessage(identity, { name, image: avatar ? '/#' + avatar.id : image,
+    anbot_avatar: avatar, previous, bio }, '')
 }
 
 export function profileMessage(message, parsed) {

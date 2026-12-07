@@ -83,7 +83,7 @@ export function pushAuth(origin, repoId) {
   }
 }
 
-export async function pushWithIdentity(identity, remote, source, branch) {
+export async function pushWithIdentity(identity, remote, source, branch, profile) {
   const url = new URL(remote)
   requireThat((url.protocol === 'https:' ||
     (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))) &&
@@ -99,7 +99,7 @@ export async function pushWithIdentity(identity, remote, source, branch) {
   const ref = `refs/heads/${branch}`
   const commit = execFileSync('git', ['-C', source, 'show-ref', '--verify', '--hash', ref],
     { encoding: 'utf8' }).trim()
-  const announcement = await createGitRecord(identity, { anbot: 1, type: 'git-push', repoId, ref, commit })
+  const announcement = await createGitRecord(identity, { anbot: 1, type: 'git-push', repoId, ref, commit }, '', profile)
   const proof = base64Encode(await signBytes(identity.privateKey, message(url.origin, repoId, nonce)))
   const accepted = await fetch(authUrl, {
     ...options, method: 'POST', headers: { 'Content-Type': 'application/json' },

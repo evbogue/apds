@@ -6,6 +6,7 @@ import {
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
 import { verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
+import { publishingProfile } from './social-store.mjs'
 
 export const gitEnv = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
@@ -125,16 +126,19 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     git(snapshot, 'bundle', 'create', bundle, ref)
     const bundleId = await storeBundle(root, bundle)
 
+    // The repository writer signs the update and receipt. The pusher has a
+    // separate nested signed announcement and may be a different identity.
+    const profile = await publishingProfile(root, identity.author)
     const repoId = previous?.repoId ??
-      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name })
+      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name }, '', profile)
     const pushId = push && await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-push-receipt', repo: { format: 'anproto', id: repoId }, ...push
-    })
+    }, '', profile)
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
       previous: previous?.updateId ?? null, pushId
-    })
+    }, '', profile)
     const selection = { repoId, ref, updateId }
     await materialize(root, selection, work)
     requireThat(!expectedUpdate || readState(root, 'selected.json')?.updateId === expectedUpdate,

@@ -21,7 +21,7 @@ import { pushAuth, pushWithIdentity } from './push-auth.mjs'
 import { receivePush } from './receive.mjs'
 import { receivePost } from './post-http.mjs'
 import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
-import { publishingContext, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
+import { publishingContext, publishingProfile, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
 import { createPost, verifySocialRecord } from './social.mjs'
 import { describeMedia, mediaMime, requireMediaBudget, uploadMedia } from './media.mjs'
 import { isPostMediaUpload, mediaStore } from './media-store.mjs'
@@ -54,7 +54,7 @@ const help = `Usage:
   apds post    --data DIR [--text TEXT] [--media FILE] [--reply-to POST_ID] [--url NODE_URL]
   apds post    --data DIR --id POST_ID --url NODE_URL
   apds media   --data DIR --id POST_ID [--index 1]
-  apds profile --data DIR --url NODE_URL --name NAME [--avatar FILE | --remove-avatar]
+  apds profile --data DIR --url NODE_URL --name NAME [--bio TEXT] [--avatar FILE | --remove-avatar]
   apds follow  --data DIR --author KEY
   apds unfollow --data DIR --author KEY
   apds follows --data DIR
@@ -732,6 +732,7 @@ async function main() {
   }
   if (command === 'profile') {
     options.name = { type: 'string' }
+    options.bio = { type: 'string' }
     options.avatar = { type: 'string' }
     options['remove-avatar'] = { type: 'boolean' }
     options.url = { type: 'string' }
@@ -815,8 +816,10 @@ async function main() {
       avatar = await describeAvatar(bytes, current.avatar.mime)
       requireThat(avatar.id === current.avatar.id, 'Current photo did not verify')
     }
-    const { previous } = await publishingContext(root, identity.author)
-    const record = await createProfile(identity, values.name.trim(), avatar, previous ?? (current?.wiredove ? current.id : null))
+    const { previous, bio, image } = await publishingContext(root, identity.author)
+    const record = await createProfile(identity, values.name.trim(), avatar,
+      previous ?? (current?.wiredove ? current.id : null), values.bio ?? bio,
+      values['remove-avatar'] ? '' : image)
     await stagePost(root, record)
     console.log(JSON.stringify(await sendProfile(identity, { record, avatar, bytes }, remote.origin)))
     return
@@ -837,7 +840,8 @@ async function main() {
   if (command === 'push') {
     requireThat(values.url, '--url is required')
     const identity = await loadIdentity(root)
-    const pushed = await pushWithIdentity(identity, values.url, values.source, values.branch)
+    const pushed = await pushWithIdentity(identity, values.url, values.source, values.branch,
+      await publishingProfile(root, identity.author))
     if (pushed) {
       const { commit, repoId, origin, branch, subject } = pushed
       const target = new URL(origin)
