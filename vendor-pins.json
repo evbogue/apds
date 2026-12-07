@@ -1,0 +1,10 @@
+{
+  "anproto": {
+    "revision": "268a42788c5b7c083072800cb628d37e8270ad86",
+    "files": {
+      "lib/record.js": "lib/record.js",
+      "lib/base64.js": "lib/base64.js",
+      "lib/nacl-fast-es.js": "lib/nacl-fast-es.js"
+    }
+  }
+}
