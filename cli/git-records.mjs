@@ -4,6 +4,7 @@
 // signed content of a Git update names the AndFS bundle blob the update
 // requires; materializing an update fetches that blob before serving.
 import { decodeHash, requireThat } from './core.mjs'
+import { authorProfileFields } from './profile.mjs'
 import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
 
 export const gitRecordTypes = ['git-repo', 'git-update', 'git-push-receipt', 'git-push']
@@ -86,9 +87,12 @@ function validateFields(fields) {
   return fields
 }
 
-export async function createGitRecord(identity, fields, body = '') {
+export async function createGitRecord(identity, fields, body = '', profile) {
   validateFields(fields)
-  return createMessage(identity, fields, body)
+  const { name, ...details } = authorProfileFields(profile)
+  // Legacy git-repo consumers expect name to be the repository's label.
+  const display = fields.type === 'git-repo' ? { authorName: name } : { name }
+  return createMessage(identity, { ...details, ...display, ...fields }, body)
 }
 
 export async function verifyGitRecord(record, author) {

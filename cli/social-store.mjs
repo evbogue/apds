@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { authorHead } from './wiredove-content.mjs'
-import { selectProfiles } from './profile.mjs'
+import { authorProfileFields, selectProfiles } from './profile.mjs'
 import { createPost, verifyPost, verifySocialRecord } from './social.mjs'
 import { createFsStore, listVerifiedPosts, parseJson, persist, readOptional, recordPath, requireThat, syncDirectory } from './storage.mjs'
 
@@ -9,9 +9,18 @@ export async function publishingContext(root, author, replyTo, { publicFeed } = 
   const feed = publicFeed ?? await readFeed(root)
   const local = await readLocalAuthorRecords(root, author)
   const context = [...new Map([...feed, ...local].map(post => [post.id, post])).values()]
-  const profile = selectProfiles(context.filter(post => post.type === 'profile')).get(author)
-  return { previous: authorHead(context, author)?.id, name: profile?.name, image: profile?.image,
-    replyAuthor: feed.find(post => post.id === replyTo)?.author }
+  return { previous: authorHead(context, author)?.id, ...profileFrom(context, author),
+    replyAuthor: context.find(post => post.id === replyTo)?.author }
+}
+
+function profileFrom(posts, author) {
+  return authorProfileFields(selectProfiles(posts.filter(post => post.type === 'profile')).get(author))
+}
+
+export async function publishingProfile(root, author) {
+  const [records, local] = await Promise.all([listVerifiedPosts(root, author), readLocalAuthorRecords(root, author)])
+  const posts = new Map([...records.map(({ post }) => post), ...local].map(post => [post.id, post]))
+  return profileFrom([...posts.values()], author)
 }
 
 async function composePost(root, identity, text, replyTo) {

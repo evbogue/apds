@@ -202,8 +202,8 @@ export function recordSyncAttempt(root, outcome) {
   return status
 }
 
-export async function writeGitRecord(root, identity, fields, body = '') {
-  const record = await createGitRecord(identity, fields, body)
+export async function writeGitRecord(root, identity, fields, body = '', profile) {
+  const record = await createGitRecord(identity, fields, body, profile)
   await createFsStore(root).putRecord(record.id, utf8Encode(JSON.stringify(record)))
   return record.id
 }
@@ -252,9 +252,10 @@ export async function listVerifiedRecords(root) {
 // Every stored post that verifies, with its signer-asserted payload
 // timestamp. Unverifiable entries are skipped and logged, like records,
 // so a bad post is never served. The caller orders the result.
-export async function listVerifiedPosts(root) {
+export async function listVerifiedPosts(root, author) {
   const verified = []
   for await (const record of createFsStore(root).publicRecords()) {
+    if (author && !record?.signature?.startsWith(author)) continue
     try {
       const post = await verifySocialRecord(record)
       verified.push({ record, timestamp: post.timestamp, post })

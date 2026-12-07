@@ -18,7 +18,7 @@ if grep -nE "from '[^']+'$" profile.mjs | grep -vE "from './(core|upload-grants|
 if grep -nE "from '[^']+'$" sync.mjs | grep -v "from './core\.mjs'$" |
   grep -v "from './social\.mjs'$" | grep -v "from './git-records\.mjs'$" |
   grep -v "from './chain\.mjs'$"; then fail=1; fi
-if grep -nE "from '[^']+'$" git-records.mjs | grep -vE "from './(core|wiredove-content)\.mjs'$"; then fail=1; fi
+if grep -nE "from '[^']+'$" git-records.mjs | grep -vE "from './(core|profile|wiredove-content)\.mjs'$"; then fail=1; fi
 if grep -nE "from '[^']+'$" upload-grants.mjs | grep -vE "from './(core|wiredove-content)\.mjs'$"; then fail=1; fi
 if [ "$fail" -ne 0 ]; then
   echo 'FAIL: core modules must stay platform-free.' >&2
