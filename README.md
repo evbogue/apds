@@ -20,6 +20,9 @@ You can also run `node cli/apds.mjs` directly from this checkout.
 Reuse your existing identity directory and relay configuration. See the
 [CLI guide](cli/README.md) for Git, publishing, and replication examples.
 
+See the [record verification and feed polling work order](RECORD_VERIFICATION_WORK_ORDER.md)
+for the shared verifier and benchmark handoff.
+
 ## Relay runtime support
 
 The standalone relay runs on Deno and Node. Both launchers use the same
