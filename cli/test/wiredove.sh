@@ -4,7 +4,7 @@ cli_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$cli_root"
 
 top=$cli_root
-wiredove=${WIREDOVE_CHECKOUT:-"$top/../ANapp/legacy-wiredove"}
+wiredove=${WIREDOVE_CHECKOUT:-"$top/../../ANapp/shared"}
 port=${ANBOT_TEST_WIREDOVE_PORT:-18826}
 scratch=$(mktemp -d)
 server=
