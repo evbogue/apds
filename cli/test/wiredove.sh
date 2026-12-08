@@ -176,5 +176,20 @@ const rendered = renderMarkdown('**safe** <img src=x onerror=alert(1)> [bad](jav
   () => undefined)
 assert(rendered.includes('<strong>safe</strong>'))
 assert(!rendered.includes('<img') && !rendered.includes('href='))
+const attributionRoot = join(process.env.TEST_ROOT, 'attribution')
+initializeStore(attributionRoot, process.env.TEST_ROOT)
+const attributionIdentity = await loadIdentity(attributionRoot, true)
+const image = '/#' + 'a'.repeat(43)
+const imported = await createPost(attributionIdentity, 'A post with attribution before setting up a profile',
+  undefined, undefined, { name: 'Author name', image })
+await storePost(attributionRoot, imported)
+const child = await publishPost(attributionRoot, attributionIdentity, 'Post after import')
+const response = await publishPost(attributionRoot, attributionIdentity, 'Reply after import', child)
+for (const id of [child, response]) {
+  const stored = await createFsStore(attributionRoot).getPost(id)
+  const { name, image: repeatedImage } = await verifySocialRecord(JSON.parse(new TextDecoder().decode(stored)))
+  assert.equal(name, 'Author name')
+  assert.equal(repeatedImage, image)
+}
 console.log('PASS: Wiredove clients read ANBot chains and exchange the original signed messages.')
 JS

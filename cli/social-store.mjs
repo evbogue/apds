@@ -1,7 +1,6 @@
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { authorHead } from './wiredove-content.mjs'
-import { selectProfiles } from './profile.mjs'
 import { createPost, verifyPost, verifySocialRecord } from './social.mjs'
 import { createFsStore, listVerifiedPosts, parseJson, persist, readOptional, recordPath, requireThat, syncDirectory } from './storage.mjs'
 
@@ -9,8 +8,11 @@ export async function publishingContext(root, author, replyTo, { publicFeed } = 
   const feed = publicFeed ?? await readFeed(root)
   const local = await readLocalAuthorRecords(root, author)
   const context = [...new Map([...feed, ...local].map(post => [post.id, post])).values()]
-  const profile = selectProfiles(context.filter(post => post.type === 'profile')).get(author)
-  return { previous: authorHead(context, author)?.id, name: profile?.name, image: profile?.image,
+  const authored = context.filter(post => post.author === author && post.wiredove)
+    .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const displayName = authored.find(post => typeof post.name === 'string')?.name
+  const image = authored.find(post => typeof post.image === 'string')?.image
+  return { previous: authorHead(context, author)?.id, name: displayName, image,
     replyAuthor: feed.find(post => post.id === replyTo)?.author }
 }
 

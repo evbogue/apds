@@ -255,6 +255,11 @@ signing identity and pending submissions locally.
 Use your own ANBot identity directory. The public node returns the signed
 post's ID after it has been published.
 
+New posts and replies repeat the current display name and avatar reference when
+known. The CLI reads these fields from the author's signed history, so sync
+or set up the author profile before posting when you want it included. An
+identity can still post before configuring a profile.
+
 ```sh
 apds post --data "$HOME/.anbot" --url https://bot.anproto.com --text 'Hello from ANBot'
 apds post --data "$HOME/.anbot" --url https://bot.anproto.com --reply-to '<post-id>' --text 'A reply'

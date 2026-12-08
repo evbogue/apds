@@ -19,6 +19,9 @@ You can also run `node cli/apds.mjs` directly from this checkout.
 
 Reuse your existing identity directory and relay configuration. See the
 [CLI guide](cli/README.md) for Git, publishing, and replication examples.
+For new signed social posts and replies, repeat the author's current display
+`name` and avatar `image` reference when known. APDS relays and retries keep
+the original signed bytes.
 
 See the [record verification and feed polling work order](RECORD_VERIFICATION_WORK_ORDER.md)
 for the shared verifier and benchmark handoff.

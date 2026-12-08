@@ -295,24 +295,30 @@ const extractImagesFromBody = (body) => {
   return hashes
 }
 
-apds.compose = async (content, prev) => {
-  let obj = {}
-  if (prev) { obj = prev }
-
-  const name = await db.get('name')
-  const image = await db.get('image')
+apds.compose = async (content, metadata = {}) => {
+  const fields = { ...metadata }
   const previous = await db.get('previous')
+  if (previous) fields.previous = previous
 
-  if (name) { obj.name = name}
-  if (image) { obj.image = image}
-  if (previous) { obj.previous = previous}
+  for (const field of ['name', 'image']) {
+    const saved = await db.get(field)
+    if (!Object.hasOwn(fields, field) && typeof saved === 'string') fields[field] = saved
+  }
+  if (!Object.hasOwn(fields, 'name') || !Object.hasOwn(fields, 'image')) {
+    const author = await apds.pubkey()
+    const history = author ? [...await apds.query(author)].sort((a, b) => Number(b.ts) - Number(a.ts)) : []
+    for (const row of history) {
+      if (row.author !== author) continue
+      const parsed = await apds.parseYaml(row.text || '')
+      if (!parsed || typeof parsed.type === 'string' && parsed.type.startsWith('git-')) continue
+      for (const field of ['name', 'image']) {
+        if (!Object.hasOwn(fields, field) && typeof parsed[field] === 'string') fields[field] = parsed[field]
+      }
+      if (Object.hasOwn(fields, 'name') && Object.hasOwn(fields, 'image')) break
+    }
+  }
 
-  if (Object.keys(obj).length > 0) { 
-    const yaml = await apds.createYaml(obj, content)
-    return await apds.sign(yaml)
-  } else {
-    return await apds.sign(content)
-  } 
+  return apds.sign(Object.keys(fields).length ? await apds.createYaml(fields, content) : content)
 }
 
 const storeContent = async (data) => {

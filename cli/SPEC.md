@@ -157,7 +157,11 @@ UTF-8 bytes. JSON content is rejected: readers accept only Wiredove messages. Th
 Wiredove `previous` value links to the preceding signature ID by the same
 author across posts and profiles. Roots omit `previous`. Replies use
 `reply` for the parent signature ID and `replyto` for the parent author.
-These links use canonical padded Base64.
+These links use canonical padded Base64. When known, a publisher repeats the
+author's current display `name` and avatar `image` reference in each new
+post, reply, and edit so readers can render attribution from the signed message.
+These fields are optional. Preserve an explicit avatar removal and preserve
+the exact signed bytes when replicating or retrying an existing record.
 
 The Wiredove HTTP view of `GET /gossip/poll` uses an explicit numeric
 `since` and returns `{messages, nextSince}`. The flat list carries exact

@@ -44,7 +44,7 @@ export function profileMessage(message, parsed) {
     validateAvatar(avatar)
     requireThat(parsed.image === '/#' + avatar.id, 'Avatar does not match profile image')
   }
-  return { ...message, type: 'profile', name: typeof parsed.name === 'string' ? parsed.name : '',
+  return { ...message, type: 'profile', name: typeof parsed.name === 'string' ? parsed.name : undefined,
     image: typeof parsed.image === 'string' ? parsed.image : undefined, avatar,
     bio: typeof parsed.bio === 'string' ? parsed.bio : undefined }
 }
