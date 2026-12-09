@@ -103,7 +103,8 @@ export async function withGitPeers(addresses, operation) {
           const { publisher } = candidates[index]
           for (const record of result.value) {
             try {
-              const { body } = await verifyGitRecord(record, publisher)
+              const { body } = await verifyGitRecord(record, recordAuthor(record))
+              if (['git-repo', 'git-writers'].includes(body.type) && recordAuthor(record) !== publisher) continue
               const id = body.type === 'git-repo' ? record.id : body.repo?.id
               if (id && recordPath(id) === repo) records.set(record.id, record)
             } catch { /* A malformed reply does not hide valid records from other peers. */ }

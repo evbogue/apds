@@ -6,7 +6,7 @@
 import { decodeHash, requireThat } from './core.mjs'
 import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
 
-export const gitRecordTypes = ['git-repo', 'git-update', 'git-push-receipt', 'git-push']
+export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push']
 
 export function isGitRecordType(type) {
   return gitRecordTypes.includes(type)
@@ -57,11 +57,26 @@ function validateFields(fields) {
     case 'git-repo':
       requireThat(typeof fields.name === 'string', 'Invalid repository record')
       break
+    case 'git-writers':
+      validateRepoRef(fields.repo)
+      requireThat(Number.isSafeInteger(fields.epoch) && fields.epoch > 0 &&
+        (fields.epoch === 1 ? (fields.previousPolicy ?? null) === null : isHash(fields.previousPolicy)) &&
+        isHash(fields.base) && isRef(fields.ref) &&
+        Array.isArray(fields.writers) && fields.writers.length <= 128 &&
+        fields.writers.every(isHash) && new Set(fields.writers).size === fields.writers.length,
+      'Invalid Git writer policy')
+      break
     case 'git-update':
       validateRepoRef(fields.repo)
       requireThat(isRef(fields.ref) && fields.objectFormat === 'sha1' && isCommit(fields.commit),
         'Invalid Git update')
       validateBundle(fields.bundle)
+      requireThat(fields.policy === undefined || (isHash(fields.policy) && isHash(fields.previous)),
+        'Invalid update policy')
+      requireThat(fields.mergeParents === undefined || (fields.policy && Array.isArray(fields.mergeParents) &&
+        fields.mergeParents.length > 0 && fields.mergeParents.length <= 8 && fields.mergeParents.every(isHash) &&
+        new Set([fields.previous, ...fields.mergeParents]).size === fields.mergeParents.length + 1),
+        'Invalid Git merge parents')
       requireThat(fields.previous === undefined || fields.previous === null || isHash(fields.previous),
         'Invalid previous record')
       requireThat(fields.pushId === undefined || fields.pushId === null || isHash(fields.pushId),

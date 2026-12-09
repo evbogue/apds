@@ -46,6 +46,15 @@ openssl rand -out "$scratch/checkout/binary" 400000
 git -C "$scratch/checkout" add binary
 git -C "$scratch/checkout" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm update
 publish > "$scratch/update.json"
+bot=$(ANBOT_APDS_ORIGIN="$source_origin" node "$apds/cli/apds.mjs" identity --data "$scratch/bot")
+ANBOT_APDS_ORIGIN="$source_origin" node "$apds/cli/apds.mjs" writers --data "$scratch/anbot" --allow "$bot"
+ANBOT_APDS_ORIGIN="$source_origin" node "$apds/cli/apds.mjs" sync --data "$scratch/bot" \
+  --peer "ws://127.0.0.1:$source_port" --repo "$repo"
+openssl rand -out "$scratch/checkout/bot-binary" 400000
+git -C "$scratch/checkout" add bot-binary
+git -C "$scratch/checkout" -c user.name=Bot -c user.email=bot@example.invalid commit -qm 'authorized bot update'
+ANBOT_APDS_ORIGIN="$source_origin" node "$apds/cli/apds.mjs" publish --data "$scratch/bot" \
+  --source "$scratch/checkout" --branch main > "$scratch/update.json"
 for block in "$scratch/source-apds/andfs-blocks/"*; do
   wait_http "$peer_origin/andfs/blocks/${block##*/}"
   curl -fsS "$peer_origin/andfs/blocks/${block##*/}" -o "$scratch/received"

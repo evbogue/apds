@@ -39,6 +39,7 @@ import {
   requireThat, utf8Decode, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
+import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { findGaps } from './chain.mjs'
 
@@ -235,8 +236,8 @@ export async function pull(store, baseUrl, options = {}) {
     requireThat(currentBytes, 'Local selected update is missing')
     const currentRecord = parseJson(currentBytes)
     const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
-    requireThat(isGitUpdate(currentBody, repoId) && recordAuthor(currentRecord) === publisher &&
-      currentBody.ref === previous.ref, 'Local selected update is invalid')
+    requireThat(isGitUpdate(currentBody, repoId) && currentBody.ref === previous.ref, 'Local selected update is invalid')
+    await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, publisher, previous.updateId)
     localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
     if (repos.length > 0) {
       requireThat(repos.some(({ record }) => record.id === repoId),
@@ -251,9 +252,32 @@ export async function pull(store, baseUrl, options = {}) {
 
   requireThat(expectedRepo === undefined || recordPath(repoId) === expectedRepo,
     'Remote serves a different repository than requested')
-  const held = verified.filter(({ record, body }) =>
-    (isGitRepo(body) && record.id === repoId) ||
-    (belongsToRepo(body, repoId) && recordAuthor(record) === publisher))
+  const received = new Map(verified.filter(entry => entry.body).map(entry => [entry.record.id, entry]))
+  const read = async id => {
+    const entry = received.get(id)
+    return entry ? { ...entry, author: recordAuthor(entry.record) } : readSignedGitRecord(store, id)
+  }
+  const policyRefs = new Set(verified.filter(({ record, body }) =>
+    body?.type === 'git-writers' && body.repo.id === repoId && recordAuthor(record) === publisher)
+    .map(({ body }) => body.ref))
+  requireThat(previous || policyRefs.size <= 1, 'Select a Git ref before syncing multiple writer policies')
+  const ref = previous?.ref ?? [...policyRefs][0]
+  const { id: policyId, policies } = await chooseWriterPolicy(
+    read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
+  const policy = policies.get(policyId)
+  const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId) &&
+    (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
+    writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
+
+  const held = verified.filter(entry => {
+    const { record, body } = entry
+    if (isGitRepo(body)) return record.id === repoId
+    if (!belongsToRepo(body, repoId)) return false
+    if (body.type === 'git-writers') return policies.has(record.id)
+    if (body.type === 'git-update') return allowedUpdate(entry)
+    return recordAuthor(record) === publisher || [...policies.values()].some(policy =>
+      policy.writers.includes(recordAuthor(record)))
+  })
   // HTTP compatibility retains the existing cutoff at a previously stored record.
   // Room replication walks to the selected head so a retry fetches all missing
   // bundles even when an earlier pull stored the update records already.
@@ -269,6 +293,12 @@ export async function pull(store, baseUrl, options = {}) {
   let stored = 0
   for (const { record } of held) {
     if (await store.putRecord(record.id, utf8Encode(JSON.stringify(record)))) stored++
+  }
+
+  let expectedSelection = previous ?? null
+  if (previous && policyId && previous.policyId !== policyId) {
+    expectedSelection = { ...previous, policyId }
+    await store.putSelection(expectedSelection, previous)
   }
 
   // Posts replicate independently of the git chain: verify each post's
@@ -435,7 +465,7 @@ export async function pull(store, baseUrl, options = {}) {
 
   const updates = []
   for (const entry of verified) {
-    if (!isGitUpdate(entry.body, repoId) || recordAuthor(entry.record) !== publisher) continue
+    if (!allowedUpdate(entry)) continue
     updates.push({ ...entry, timestamp: envelopeTimestamp(entry.record.signature) })
   }
   // Resolve Git ancestry against both newly verified records and the
@@ -452,7 +482,19 @@ export async function pull(store, baseUrl, options = {}) {
     const prev = update.body.previous ?? null
     if (prev !== null) referenced.add(prev)
   }
-  const tips = updates.filter(update => !referenced.has(update.record.id))
+  let tips = updates.filter(update => !referenced.has(update.record.id))
+  if (policy) {
+    const eligible = updates.filter(update => update.body.policy === policyId)
+    const epoch = await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
+    const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
+    tips = eligible.filter(update => !parents.has(update.record.id))
+    requireThat(new Set(tips.map(update => update.body.commit)).size <= 1,
+      'Conflicting writer updates: ' + tips.map(update => update.record.id).join(', '))
+    if (!tips.length) {
+      const fallback = localCurrent ?? await read(policy.base)
+      tips = [{ ...fallback, timestamp: envelopeTimestamp(fallback.record.signature) }]
+    }
+  }
   requireThat(tips.length > 0, 'Update chain has no tip')
   tips.sort((a, b) => (a.timestamp - b.timestamp) ||
     (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
@@ -466,18 +508,18 @@ export async function pull(store, baseUrl, options = {}) {
   try {
     const segment = []
     const seen = new Set()
-    let current = head
-    while (current) {
-      requireThat(!seen.has(current.record.id), 'Update chain loops')
+    const pending = [head]
+    while (pending.length) {
+      const current = pending.pop()
+      if (seen.has(current.record.id)) continue
       seen.add(current.record.id)
-      if (transport ? previous?.updateId === current.record.id : heldBefore.has(current.record.id)) break
+      if (transport ? previous?.updateId === current.record.id : heldBefore.has(current.record.id)) continue
       segment.push(current)
-      const prev = current.body.previous ?? null
-      if (prev === null) break
-      current = byId.get(prev)
-      if (current === undefined) {
-        requireThat((await store.getRecord(prev)) !== undefined, 'Update chain is incomplete')
-        break
+      for (const parent of updateParents(current.body)) {
+        const entry = byId.get(parent)
+        if (entry) pending.push(entry)
+        else if (policy) pending.push(await read(parent))
+        else requireThat((await store.getRecord(parent)) !== undefined, 'Update chain is incomplete')
       }
     }
 
@@ -503,7 +545,7 @@ export async function pull(store, baseUrl, options = {}) {
     const verify = options.verifyBundle ??
       (async ({ body }) => { await reassembleBundle(store, body.bundle.id) })
     await verify({ id: head.record.id, body: head.body, repoId })
-    await store.putSelection({ repoId, ref: head.body.ref, updateId: head.record.id })
+    await store.putSelection({ repoId, ref: head.body.ref, updateId: head.record.id, policyId }, expectedSelection)
     return { repoId, ref: head.body.ref, updateId: head.record.id, stored, fetched, posts, gaps, limitsHit, nextSince, cursorReplay }
   } catch (error) {
     if (error && typeof error === 'object') error.updateId ??= head.record.id

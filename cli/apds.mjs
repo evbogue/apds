@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path
 import { parseArgs } from 'node:util'
 import {
   checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
-  resolveRefCommit, resolveRevision, selectedRepository
+  resolveRefCommit, resolveRevision, selectedRepository, setGitWriters
 } from './repository.mjs'
 import {
   createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
@@ -28,6 +28,7 @@ import { isPostMediaUpload, mediaStore } from './media-store.mjs'
 import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
 import { avatarStore } from './avatar-store.mjs'
 import { serveWiredoveImage } from './wiredove-image.mjs'
+import { updateParents } from './git-writers.mjs'
 import { verifyGitRecord } from './git-records.mjs'
 import { wiredoveGossip } from './wiredove-http.mjs'
 import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
@@ -40,7 +41,8 @@ import { serveGitRead } from './git-read-http.mjs'
 
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
-  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--host HOST] [--port PORT]
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ...] [--identity-data DIR] [--host HOST] [--port PORT]
+  apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
   apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
   apds serve   --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID [--sync-interval SECONDS]
@@ -190,10 +192,18 @@ async function pollRecords(root, cursor) {
   ])
   const byId = new Map(records.map(entry => [entry.record.id, entry]))
   const visible = new Set([selection.repoId])
-  for (let id = selection.updateId; id != null;) {
-    requireThat(!visible.has(id) && byId.has(id), 'Incomplete selected update history')
+  for (let id = selection.policyId; id != null;) {
+    requireThat(!visible.has(id) && byId.has(id), 'Incomplete writer policy history')
     visible.add(id)
-    id = byId.get(id).body.previous ?? null
+    id = byId.get(id).body.previousPolicy
+  }
+  const pending = [selection.updateId]
+  while (pending.length) {
+    const id = pending.pop()
+    if (visible.has(id)) continue
+    requireThat(byId.has(id), 'Incomplete selected update history')
+    visible.add(id)
+    pending.push(...updateParents(byId.get(id).body))
   }
   for (const post of await readPushAnnouncements(root)) {
     if (post.receiptId) visible.add(post.receiptId)
@@ -684,15 +694,21 @@ async function main() {
     await import('../serve-node.mjs')
     return
   }
-  requireThat(['publish', 'serve', 'push', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
+  requireThat(['publish', 'writers', 'serve', 'push', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
     'profile', 'media', 'discover'].includes(command), help)
   const options = {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
   }
+  if (['publish', 'writers', 'serve'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (command === 'writers') {
+    options.allow = { type: 'string', multiple: true }
+    options['owner-only'] = { type: 'boolean' }
+  }
   if (command === 'publish') {
     Object.assign(options, {
-      source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' }
+      source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
+      'merge-update': { type: 'string', multiple: true }
     })
   }
   if (['sync', 'serve', 'discover'].includes(command)) {
@@ -764,6 +780,16 @@ async function main() {
   const data = resolve(values.data)
   const parent = realpathSync(dirname(data))
   const root = existsSync(data) ? realpathSync(data) : resolve(parent, basename(data))
+  const gitIdentity = create => values['identity-data']
+    ? loadIdentity(resolve(values['identity-data']))
+    : loadIdentity(root, create)
+  if (command === 'writers') {
+    requireThat(!values.allow?.length || !values['owner-only'], 'Choose --allow or --owner-only')
+    const changing = values.allow || values['owner-only']
+    console.log(JSON.stringify(await setGitWriters(
+      root, changing ? await gitIdentity(false) : null, changing ? values.allow ?? [] : undefined)))
+    return
+  }
   if (command === 'identity') {
     initializeStore(root, dirname(root))
     console.log((await loadIdentity(root, true)).author)
@@ -990,7 +1016,7 @@ async function main() {
     requireThat(intervalSeconds >= 1 && intervalSeconds <= 86400,
       'Use a sync interval between 1 and 86400 seconds')
     if (syncing) initializeStore(root, dirname(root))
-    const identity = await loadIdentity(root, syncing)
+    const identity = await gitIdentity(syncing)
     const live = createLiveHub()
     let room
     let stopSync
@@ -1065,8 +1091,9 @@ async function main() {
   requireThat(fromSource === '..' || fromSource.startsWith('..' + sep) ||
     isAbsolute(fromSource), 'Keep the data directory outside the source checkout')
   initializeStore(root, dirname(root))
-  const identity = await loadIdentity(root, true)
-  const result = await publish(root, identity, source, values.branch, values.name ?? basename(source))
+  const identity = await gitIdentity(true)
+  const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
+    undefined, undefined, values['merge-update'])
   console.log(JSON.stringify({ ...result, cloneUrl: baseUrl + clonePath(result.repoId) }))
 }
 

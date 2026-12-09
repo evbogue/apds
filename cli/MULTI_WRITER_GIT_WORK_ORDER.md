@@ -4,6 +4,22 @@
 The active Git adapter and signed-record handling live in APDS under `cli/`.
 The standalone ANBot checkout preserves the earlier design and repository history.
 
+## Review implementation
+
+The review branch implements owner-signed allowlists for the selected ref.
+See [Owner-managed Git writers](README.md#owner-managed-git-writers) for the
+CLI flow. The existing owner key remains authoritative. Use a disposable
+repository and keys for review. Production reader rollout and activation remain
+open.
+
+The current wire format uses `ref`, `base`, and a complete `writers` array of
+public keys in `git-writers`. Updates use `policy`, the existing `previous`
+link, and optional `mergeParents` for other signed update IDs. This preserves
+the legacy update field and avoids changing the repository ID. Competing
+verified tips produce a conflict on both new and existing readers. An
+existing reader keeps serving its verified selection. A new reader can
+bootstrap from the owner before joining the shared peer set.
+
 ## Goal
 
 Ev, Muse, and Codex can already create Git commits and push from the shared Mac.
@@ -89,26 +105,18 @@ any other way. Absent policy record means writers is just `[repo author]`
 anbot: 1
 type: git-writers
 repo: { format: anproto, id: KVK0yrjwSZEeGtWjBKXw-nqnbv0jP95DzDr2u24l9Uo }
+ref: refs/heads/master
 epoch: 1
-previousPolicy: null        # genesis; later epochs name the prior policy ID
+previousPolicy: null        # later epochs name the prior policy ID
+base: <last accepted update ID>
 writers:
-  - author: 6nQlum1WskJbgdDdv4tnKu7Jwmc6wllikUyWI56ScKg=
-    role: owner
-    refs: [refs/heads/master]
-  - author: mzKj5NtECiURIwhv4KZ/nK5b07iap8MmmZG/diF1No4=   # Muse
-    role: writer
-    refs: [refs/heads/master]
-  - author: <Codex key>
-    role: writer
-    refs: [refs/heads/master]
-  - author: 96qLRS67Egnqguw1VCwv6NkrBWwC2PgTlAMk1Bo9bHQ=   # Dot, example
-    role: writer
-    refs: [refs/heads/dot/*]
+  - <Muse public key>
+  - <Codex public key>
 ```
 
-Revocation and rotation are epoch N+1 omitting or replacing a key.
-The proposed v1 policy is owner-signed. Specify how readers handle competing
-owner-signed policies at the same epoch before deployment.
+The owner is implicit. Revocation and rotation are epoch N+1 with the full
+replacement list. Competing owner-signed policies at a known epoch block
+policy advancement and require operator resolution.
 
 ### 2. Multi-writer update
 
@@ -123,10 +131,11 @@ objectFormat: sha1
 commit: <40 hex>
 bundle: { format: andfs-v1, id: <manifest> }
 policy: <git-writers record ID the writer was authorized under>
-parents: [<update ID>, …]   # update DAG; replaces single `previous`
+previous: <selected update ID>
+mergeParents: [<other update ID>]   # only for a merge
 ```
 
-Legacy owner-signed updates (no `policy`/`parents`) remain valid genesis
+Legacy owner-signed updates without a policy remain valid genesis
 history. The first non-owner update parents onto the current legacy head.
 
 ## Verification rules (every reader/replica)
@@ -135,7 +144,7 @@ history. The first non-owner update parents onto the current legacy head.
    to a genesis signed by the owner; epochs strictly increase; no cycles. A
    reader never regresses to a lower epoch than one it has accepted.
 2. Update author is a writer in the named policy, authorized for that ref
-   (exact match or `/*` prefix).
+   (exact match).
 3. Every parent is a valid update for the same repo/ref, and the commit
    fast-forwards each parent commit (`merge-base --is-ancestor`). A merge
    update names both divergent parents and descends from both. Non-fast-forward
@@ -155,18 +164,16 @@ history. The first non-owner update parents onto the current legacy head.
 
 ## Divergent heads
 
-Two writers publish from the same parent and produce two valid tips. Do not
-pick by timestamp — signer-asserted, and the current `sync.mjs` tip sort by
-`(timestamp, id)` must go.
+Two writers can publish from the same parent and produce two valid tips.
+For policy-enabled refs, resolve ancestry from signed update links.
 
-- Discard tips whose commit is an ancestor of another tip's commit.
+- Discard updates referenced as an ancestor of another candidate.
 - If one maximal commit remains, select it.
 - If several maximal commits diverge, existing replicas keep their selected
   head (sticky) and surface a conflict. Resolution is a merge/rebase update
   descending from all divergent parents, which then fast-forwards everyone.
-- A fresh replica with no selection and divergent tips makes a deterministic
-  bootstrap pick (greatest `(epoch, timestamp, updateId)`) so clones converge,
-  marked conflicted until a merge update lands.
+- A fresh replica reports the conflict and waits for a merge or a sync from a
+  peer with an already verified selection.
 
 Writer-side push becomes: fetch latest selected head, verify the local commit
 fast-forwards it, sign an update naming it as parent, replicate records and
@@ -175,7 +182,7 @@ divergent tip and a merge — same as git-ssb, no central arbiter.
 
 ## Implementation touchpoints
 
-1. `git-records.mjs`: validate `git-writers`; accept `policy`/`parents` on
+1. `git-records.mjs`: validate `git-writers`; accept `policy` and `mergeParents` on
    `git-update`.
 2. `repository.mjs`: `publish` accepts an existing selection under a writer
    identity and reads the previous update by its actual author (fix the
@@ -237,7 +244,7 @@ divergent tip and a merge — same as git-ssb, no central arbiter.
    separate data dirs; a third replica syncs both and selects the later head.
 2. An unauthorized key's update is ignored and not stored (rogue-update test
    still passes).
-3. A writer scoped to `dot/*` cannot move `master`.
+3. A writer authorized for a different ref cannot move `master`.
 4. Revoked writer's new update is not selectable; its already-merged history
    remains valid.
 5. Concurrent divergent updates produce a surfaced conflict, no silent

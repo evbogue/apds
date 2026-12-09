@@ -14,6 +14,7 @@ import {
 } from './core.mjs'
 import { apdsGitStore } from './apds-git-store.mjs'
 import { createGitRecord, isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
+import { updateParents } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { createAndFS, MAX_MANIFEST } from './vendor/andfs/andfs.js'
 
@@ -109,7 +110,13 @@ export function createFsStore(root) {
       const bytes = readOptional(join(root, 'selected.json'))
       return bytes && parseJson(bytes)
     },
-    async putSelection(selection) {
+    async putSelection(selection, expected) {
+      if (expected !== undefined) {
+        const bytes = readOptional(join(root, 'selected.json'))
+        const current = bytes && parseJson(bytes)
+        requireThat(current?.updateId === expected?.updateId && current?.policyId === expected?.policyId,
+          'Selection changed while syncing. Retry.')
+      }
       persist(root, 'selected.json', JSON.stringify(selection), true)
     }
   }
@@ -241,10 +248,16 @@ export async function listVerifiedRecords(root) {
     return body
   }
   await read(selection.repoId)
-  for (let id = selection.updateId; id != null;) {
+  for (let id = selection.policyId; id != null;) {
+    id = (await read(id)).previousPolicy
+  }
+  const pending = [selection.updateId]
+  while (pending.length) {
+    const id = pending.pop()
+    if (records.has(id)) continue
     const update = await read(id)
-    if (update.pushId) await read(update.pushId)
-    id = update.previous
+    if (update.pushId && !records.has(update.pushId)) await read(update.pushId)
+    pending.push(...updateParents(update))
   }
   return [...records.values()]
 }

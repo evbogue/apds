@@ -422,6 +422,48 @@ signs an announcement with the agent's key. When the branch advances, the feed
 shows the tip, the new commit subjects, and a link to the exact signed Git
 update. Rejected and up-to-date pushes leave the feed unchanged.
 
+## Owner-managed Git writers
+
+The owner is the key that signed the repository creation record. For new
+repositories, reuse the owner's existing CLI identity directory with
+`publish --identity-data /path/to/ev-identity`. Use the same flag when serving
+or editing the writer list with that identity. Existing repository IDs and
+clone URLs stay the same.
+
+On the owner node, inspect the selected branch and set its complete writer list:
+
+```sh
+apds writers --data /path/to/owner-node
+apds writers --data /path/to/owner-node --allow "$MUSE_PUBLIC_KEY" --allow "$CODEX_PUBLIC_KEY"
+```
+
+The owner retains access. Each `--allow` takes a public key from
+`apds identity --data /path/to/writer-node`. Repeat the command with the full
+desired list to change access. Use `--owner-only` to revoke all delegated keys.
+The signed policy anchors the change at the selected update.
+
+On an independent node, sync the existing repo before publishing a commit.
+Set `ANBOT_APDS_ORIGIN` to that node's local APDS.
+
+```sh
+apds sync --data /path/to/writer-node --peer "$OWNER_PEER" --repo "$REPO_ID"
+apds publish --data /path/to/writer-node --source . --branch master
+```
+
+The writer signs the Git update with its own key. The shared writer still
+supports ordinary `git push`. Replicas verify authorization and Git ancestry
+before advancing the same ref. Divergent updates leave the selected head in
+place and report the competing update IDs. After merging the commits in Git,
+publish from one of the selected heads with `--merge-update OTHER_UPDATE_ID`
+for each other head. Supply each other writer as a peer when syncing a merge
+whose historical bundles are on separate nodes.
+
+Upgrade readers before applying a writer policy to an existing publication.
+Revocation takes effect as each reader learns the newer policy. The policy
+covers the node's selected branch. Automated ownership transfer and
+repository-wide branch rules are outside this workflow.
+
+
 ## Verify self-replication
 
 Run `sh cli/test/apds-git.sh` from the APDS checkout. It starts independent APDS instances and verifies

@@ -153,9 +153,14 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
     }
     const yaml = await apds.parseYaml(msg)
-    if (gitGossip && yaml.type === 'git-update' && yaml.repo?.format === 'anproto' &&
+    if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type) && yaml.repo?.format === 'anproto' &&
         isHash(yaml.repo.id) && !await apds.get(yaml.repo.id)) {
       requestFromPeer(send, yaml.repo.id)
+    }
+    if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type)) {
+      for (const dependency of [yaml.policy, yaml.previousPolicy, yaml.base]) {
+        if (isHash(dependency) && !await apds.get(dependency)) requestFromPeer(send, dependency)
+      }
     }
     if (yaml.previous) {
       const prev = await apds.get(yaml.previous)

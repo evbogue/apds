@@ -62,13 +62,84 @@ clone=$(node -p 'require(process.argv[1]).cloneUrl' "$scratch/publication.json")
 repo_id=${clone##*/}
 repo_id=${repo_id%.git}
 ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/another" \
-  --source "$scratch/source" --branch main --name another > "$scratch/another.json"
+  --source "$scratch/source" --branch main --name another --identity-data "$scratch/writer" > "$scratch/another.json"
 peer_ws="ws://127.0.0.1:$writer_store"
 node "$cli" discover --peer "$peer_ws" | node -e '
   const repos = JSON.parse(require("node:fs").readFileSync(0))
-  if (repos.length !== 2 || !repos.some(repo => repo.id === process.argv[1])) process.exit(1)
+  if (repos.length !== 2 || !repos.some(repo => repo.id === process.argv[1]) ||
+      repos[0].publisher !== repos[1].publisher) process.exit(1)
 ' -- "$repo_id"
 ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+peer_key=$(ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" identity --data "$scratch/peer")
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" writers --data "$scratch/writer" --allow "$peer_key"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+echo 'Contributed by another Git author' >> "$scratch/source/fixture.txt"
+git -C "$scratch/source" add fixture.txt
+git -C "$scratch/source" -c user.name=Contributor -c user.email=contributor@example.invalid commit -qm second
+expected=$(git -C "$scratch/source" rev-parse HEAD)
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" publish --data "$scratch/peer" \
+  --source "$scratch/source" --branch main > "$scratch/contribution.json"
+test "$(node -p 'require(process.argv[1]).repoId' "$scratch/contribution.json")" = \
+  "$(node -p 'require(process.argv[1]).repoId' "$scratch/publication.json")"
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" sync --data "$scratch/writer" \
+  --peer "ws://127.0.0.1:$peer_store" --repo "$repo_id"
+test "$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")" = \
+  "$(node -p 'require(process.argv[1]).updateId' "$scratch/contribution.json")"
+# Two writers race from the same update. Keep the served ref until an
+# ordinary Git merge names the other signed update.
+git -C "$scratch/source" branch owner-tip "$expected"
+git -C "$scratch/source" checkout --quiet owner-tip
+printf 'owner\n' > "$scratch/source/owner.txt"
+git -C "$scratch/source" add owner.txt
+git -C "$scratch/source" -c user.name=Owner -c user.email=owner@example.invalid commit -qm owner
+git -C "$scratch/source" branch -f main owner-tip
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/writer" \
+  --source "$scratch/source" --branch main > "$scratch/owner-tip.json"
+git -C "$scratch/source" checkout --quiet -b contributor-tip "$expected"
+printf 'contributor\n' > "$scratch/source/contributor.txt"
+git -C "$scratch/source" add contributor.txt
+git -C "$scratch/source" -c user.name=Contributor -c user.email=contributor@example.invalid commit -qm contributor
+git -C "$scratch/source" branch -f main contributor-tip
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" publish --data "$scratch/peer" \
+  --source "$scratch/source" --branch main > "$scratch/contributor-tip.json"
+if ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" sync --data "$scratch/writer" \
+    --peer "ws://127.0.0.1:$peer_store" --repo "$repo_id" > "$scratch/error" 2>&1; then
+  echo 'Conflicting writers unexpectedly changed selection' >&2
+  exit 1
+fi
+grep -q 'Conflicting writer updates' "$scratch/error"
+test "$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")" = \
+  "$(node -p 'require(process.argv[1]).updateId' "$scratch/owner-tip.json")"
+git -C "$scratch/source" checkout --quiet owner-tip
+git -C "$scratch/source" -c user.name=Owner -c user.email=owner@example.invalid merge --quiet --no-edit contributor-tip
+git -C "$scratch/source" branch -f main owner-tip
+expected=$(git -C "$scratch/source" rev-parse HEAD)
+other_update=$(node -p 'require(process.argv[1]).updateId' "$scratch/contributor-tip.json")
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/writer" \
+  --source "$scratch/source" --branch main --merge-update "$other_update"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+if ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" writers --data "$scratch/peer" --owner-only > "$scratch/error" 2>&1; then
+  echo 'Independent writer unexpectedly changed the owner policy' >&2
+  exit 1
+fi
+grep -q 'Only the repository owner' "$scratch/error"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" sync --data "$scratch/stale-writer" --peer "$peer_ws" --repo "$repo_id"
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" writers --data "$scratch/writer" --owner-only
+approved=$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")
+git -C "$scratch/source" -c user.name=Contributor -c user.email=contributor@example.invalid commit --allow-empty -qm stale
+git -C "$scratch/source" branch -f main HEAD
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" publish --data "$scratch/stale-writer" \
+  --identity-data "$scratch/peer" --source "$scratch/source" --branch main
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" sync --data "$scratch/writer" \
+  --peer "ws://127.0.0.1:$peer_store" --repo "$repo_id"
+test "$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")" = "$approved"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+if ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" publish --data "$scratch/peer" \
+    --source "$scratch/source" --branch main > "$scratch/error" 2>&1; then
+  echo 'Revoked writer unexpectedly published an update' >&2
+  exit 1
+fi
+grep -q 'not a writer for this ref' "$scratch/error"
 kill "$writer_apds_pid"
 wait "$writer_apds_pid" 2>/dev/null || :
 ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" serve --data "$scratch/peer" --port "$peer_git" --headless &
