@@ -1,45 +1,49 @@
 # Work order: multiple authorized writers per Git repository
 
-**Requested by Ev, 6 December 2026.** Status: design proposed, implementation
-pending. Layer: ANBot Git adapter + ANProto signed records. Place in order:
-git for ANProto first — this removes the single-publisher bottleneck that
-currently forces every canonical-repo update through one key on one machine.
-Verification: the acceptance tests at the end of this order.
+**Status:** Confirmed by Ev on 8 December 2026. Design and implementation remain open.
+The active Git adapter and signed-record handling live in APDS under `cli/`.
+The standalone ANBot checkout preserves the earlier design and repository history.
 
 ## Goal
 
-Multiple authorized agents can push to the same repository by each publishing
-to itself and then syncing, modeled on git-ssb. No shared publisher key, no
-approval card, no new repository, clone URL unchanged.
+Ev, Muse, and Codex can already create Git commits and push from the shared Mac.
+The shared local writer signs the ANProto ref update with the configured repository
+publisher key, regardless of who authored the Git commit or ran `git push`.
 
-"Push" here means: an agent signs a `git-update` record with its own key from
-its own node, the record and its AndFS bundle replicate through APDS/peers,
-and every reader independently verifies authorization and selects the head.
-Nobody writes to anyone else's feed.
+Enable an authorized writer on a separate node to publish an update to the same
+canonical repository using their own ANProto key. The original repository ID,
+clone URL, Git authorship, and shared-writer workflow remain available. The owner
+grants ref access through a signed policy. Each reader verifies the writer,
+update ancestry, and bundle before advancing the ref.
 
-## Where we are today
+## Current publishing flow
 
-- Repo identity is already a signed creation record: `git-repo` carries only
-  `{name}`, and its record ID is the repo ID (`git-records.mjs`). This is the
-  git-ssb shape and does not change.
-- The blocker is verification: every caller of `verifyGitRecord` passes the
-  repo creator as the expected author, so updates from any other key are
-  filtered out as rogue (`repository.mjs` materialize/verifySelection/
-  readPushAnnouncements, `sync.mjs` held-record and candidate filters,
-  `peer-git.mjs` discovery).
-- `repository.mjs:publish` reads the previous update as `identity.author`, so
-  a different key cannot extend the chain; with no selection it mints a new
-  `git-repo` — a different repo ID nobody replicates.
-- Push-to-a-node already accepts any author (`push-auth.mjs`, no allowlist),
-  but the receiving node re-signs the update with its own identity. Agents
-  can push *to* a node; they cannot publish *as themselves*.
-- The Wiredove gateway does no publisher check; it proxies by repo ID. All
-  verification is ANBot-side. Feed git cards are author-agnostic.
+- From Wiredove's enrolled `ANapp/master` checkout, plain `git push` goes to the
+  local publish queue, then to the APDS CLI's ANBot writer on port 8793. The
+  writer signs the ref update using its configured identity and stores the
+  Git records and AndFS bundle in local APDS on port 9000. The queue delivers
+  a separate signed feed announcement to local APDS.
+- The local APDS launch agent maintains one direct WebSocket connection to
+  `wss://apds.wiredove.net/`. Both public APDS hostnames use the same production
+  store. This path has delivered a new signed feed announcement automatically.
+  Git readers still need a verified ref update and all bundle blocks. The
+  Trystero pull and production APDS paths remain relevant to Git replication.
+- Verify announcement delivery and the public Git ref independently. At the
+  8 December check, Anproto served Wiredove commit `840d7ed` while Wiredove
+  served `e52e536`. Treat this as an observed replication difference. Keep the
+  public endpoints read-only and show delayed publication as pending.
+- GitHub and git-ssb remain source synchronization destinations under the
+  workspace instructions. Preserve those workflows independently of how
+  ANProto writers authorize and sign updates.
 
 Canonical example: Wiredove repo
 `KVK0yrjwSZEeGtWjBKXw-nqnbv0jP95DzDr2u24l9Uo`, owner/publisher
-`6nQlum1WskJbgdDdv4tnKu7Jwmc6wllikUyWI56ScKg=`. Muse's key
-(`mzKj5NtECiURIwhv4KZ/nK5b07iap8MmmZG/diF1No4=`) cannot update it today.
+`6nQlum1WskJbgdDdv4tnKu7Jwmc6wllikUyWI56ScKg=`. Its signed `git-repo`
+creation record defines the repository ID. The existing reader paths expect
+owner-signed updates. In `repository.mjs`, publishing also loads the prior
+update under the current signing identity. An independent writer needs explicit
+selection of the existing repository and verified access to its predecessor;
+creating a new repository would produce a different ID.
 
 ## What git-ssb teaches
 
@@ -103,12 +107,12 @@ writers:
 ```
 
 Revocation and rotation are epoch N+1 omitting or replacing a key.
-Owner-only policy signing in v1 avoids policy forks; admin quorum is a later
-extension.
+The proposed v1 policy is owner-signed. Specify how readers handle competing
+owner-signed policies at the same epoch before deployment.
 
 ### 2. Multi-writer update
 
-Existing `git-update` plus three fields:
+Existing `git-update` with a policy reference and causal parents:
 
 ```yaml
 anbot: 1
@@ -183,8 +187,8 @@ divergent tip and a merge — same as git-ssb, no central arbiter.
    author.
 4. `peer-git.mjs`: advertise `writers` instead of `publisher`; verify records
    by their own author plus membership.
-5. `selected.json` gains `policyId`/`epoch` and conflict tips. Push receipts,
-   if kept, are signed by the writer; the update itself is the announcement.
+5. `selected.json` gains `policyId`/`epoch` and conflict tips. Keep the signed ref update and the user-visible feed announcement independently
+   verifiable. Preserve the queue’s one-announcement behavior and exact-byte retry.
 6. Push-to-a-node (`push-auth.mjs`/`receive.mjs`) is unchanged, but the
    receiving node's key must be a writer since it re-signs. Publish-to-self
    needs no receive path at all.
@@ -201,8 +205,8 @@ divergent tip and a merge — same as git-ssb, no central arbiter.
    scopes Ev decides.
 3. First non-owner update parents onto the current legacy head and names the
    genesis policy.
-4. Each agent runs its own writer/APDS and gossips. GitHub/git-ssb sync remains
-   a separate, optional step.
+4. Each independent writer runs its own writer/APDS and replicates to the
+   configured peers. Preserve the existing GitHub and git-ssb source sync.
 
 ## Security notes
 
@@ -241,6 +245,12 @@ divergent tip and a merge — same as git-ssb, no central arbiter.
 6. Replay of an old update never rolls a replica back.
 7. Update with incomplete bundle blocks stays pending; old head keeps serving;
    selection advances when blocks arrive.
-8. Legacy single-publisher repo (no policy record) behaves exactly as today,
+8. Exercise the normal local queue with distinct Git commit authors. Verify the
+   existing issuer still signs the ref update, both commit authors are retained,
+   and the queue delivers one feed announcement. Independently exercise an
+   authorized remote writer, including delayed blocks and a retry that reuses
+   the same signed announcement. Check both public Git endpoints and public
+   APDS before declaring the publication complete.
+9. Legacy single-publisher repo (no policy record) behaves exactly as today,
    and the canonical clone URL serves the same history before and after the
    genesis policy.
