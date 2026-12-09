@@ -451,7 +451,8 @@ apds publish --data /path/to/writer-node --source . --branch master
 ```
 
 The writer signs the Git update with its own key. The shared writer still
-supports ordinary `git push`. Replicas verify authorization and Git ancestry
+supports Git pushes. After a policy is active, its authenticated requester and
+its signing identity both need access. Replicas verify authorization and Git ancestry
 before advancing the same ref. Divergent updates leave the selected head in
 place and report the competing update IDs. After merging the commits in Git,
 publish from one of the selected heads with `--merge-update OTHER_UPDATE_ID`

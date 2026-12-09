@@ -46,7 +46,7 @@ function json(response, status, value) {
   }).end(JSON.stringify(value))
 }
 
-export function pushAuth(origin, repoId) {
+export function pushAuth(origin, repoId, authorize = async () => {}) {
   const challenges = new Map()
   const tokens = new Map()
 
@@ -69,7 +69,8 @@ export function pushAuth(origin, repoId) {
         requireThat(signature.length === 64 &&
           await verifyBytes(await importAuthorKey(author), message(origin, repoId, nonce), signature),
         'Invalid authentication')
-        await verifyPushAnnouncement(announcement, author, repoId)
+        const { ref } = await verifyPushAnnouncement(announcement, author, repoId)
+        await authorize(author, ref)
         json(response, 200, { token: store(tokens, author, tokenLifetime, announcement) })
       } catch {
         json(response, 403, { error: 'Push access denied' })

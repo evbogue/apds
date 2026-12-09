@@ -6,6 +6,7 @@ import {
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
 import { readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { recordAuthor } from './core.mjs'
 import { verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
 export const gitEnv = Object.fromEntries(
@@ -141,6 +142,10 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       const policies = await readWriterPolicies(read, previous.repoId, owner, policyId)
       const policy = policies.get(policyId)
       requireThat(writerAllowed(policy, identity.author, owner, ref), 'This identity is not a writer for this ref')
+      if (policy && push) {
+        requireThat(writerAllowed(policy, recordAuthor(push.announcement), owner, ref),
+          'Push requester is not a writer for this ref')
+      }
       requireThat(!policy || selected.policy === policyId || previous.updateId === policy.base,
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
@@ -197,6 +202,18 @@ export async function setGitWriters(root, identity, writers) {
   requireThat(current?.updateId === updateId && current.policyId === policyId, 'Selection changed. Sync and retry.')
   persist(root, 'selected.json', JSON.stringify({ ...selection, policyId: id }), true)
   return { repoId, ref, policyId: id, epoch, writers }
+}
+
+export async function authorizeSharedPush(root, author, ref) {
+  const store = createFsStore(root)
+  const selection = await store.getSelection()
+  requireThat(selection?.ref === ref, 'Push targets another ref')
+  if (!selection.policyId) return
+  const owner = await validateRepository(root, selection.repoId)
+  const policies = await readWriterPolicies(id => readSignedGitRecord(store, id),
+    selection.repoId, owner, selection.policyId)
+  requireThat(writerAllowed(policies.get(selection.policyId), author, owner, ref),
+    'Push requester is not a writer for this ref')
 }
 
 export async function stageReceive(root, identity, directory) {

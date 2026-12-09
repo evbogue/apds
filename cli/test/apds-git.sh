@@ -140,6 +140,16 @@ if ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" publish --data "$scratch/peer" \
   exit 1
 fi
 grep -q 'not a writer for this ref' "$scratch/error"
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" serve --data "$scratch/writer" \
+  --port "$writer_git" --headless --enable-push &
+pids="$pids $!"
+wait_http "http://127.0.0.1:$writer_git/sync/status"
+if ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" push --data "$scratch/peer" \
+    --source "$scratch/source" --branch main --url "$clone" > "$scratch/error" 2>&1; then
+  echo 'Revoked writer bypassed policy through the shared writer' >&2
+  exit 1
+fi
+grep -q 'Push access denied' "$scratch/error"
 kill "$writer_apds_pid"
 wait "$writer_apds_pid" 2>/dev/null || :
 ANBOT_APDS_ORIGIN="$peer_origin" node "$cli" serve --data "$scratch/peer" --port "$peer_git" --headless &

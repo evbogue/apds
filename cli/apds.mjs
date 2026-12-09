@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
-  checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
+  authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
   resolveRefCommit, resolveRevision, selectedRepository, setGitWriters
 } from './repository.mjs'
 import {
@@ -440,7 +440,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
   const gitBase = `/git/${repoHash}`
   const publisher = await readRecordAuthor(root, repoId)
   const displayOrigin = new URL(pushOrigin ?? baseUrl).origin
-  const auth = enablePush && pushAuth(displayOrigin, repoId)
+  const auth = enablePush && pushAuth(displayOrigin, repoId, (author, ref) => authorizeSharedPush(root, author, ref))
   const avatars = avatarStore(root, displayOrigin)
   const media = mediaStore(root, displayOrigin, wiredoveMediaOrigin)
   const repoRecord = parseJson(await createFsStore(root).getRecord(repoId))
