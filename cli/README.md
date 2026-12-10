@@ -125,6 +125,9 @@ arguments to `serve` to bootstrap and refresh the replica on a timer.
 Use a separate selection directory per repository. A server can share one
 local APDS instance across them.
 
+For a receiving node without the full APDS checkout, see the
+[Git replica seed instructions](../bootstrap/README.md).
+
 ## Headless Trystero sync
 
 With Node 22 or newer, install the optional transport from the lockfile with
