@@ -1,5 +1,7 @@
 apds.js
 blobs.js
+bootstrap/release-manifest.mjs
+bootstrap/workspace.mjs
 cli/apds-git-store.mjs
 cli/apds.mjs
 cli/author-head.js

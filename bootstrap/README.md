@@ -66,3 +66,38 @@ stays at A. The exact commit read for B returns HTTP 409 with
 `error: "pending"` until the manifest is restored and sync succeeds. The test
 then stops the writer, restarts the replica with an empty Git cache, and checks
 the ref, commit, file contents, and Git object integrity through the gateway.
+
+## Bootstrap a pinned ANProto workspace
+
+A version 1 release manifest has type `anproto-workspace-release`, a release
+name in `release`, and four entries in `repositories`. Each entry contains
+`path` (one of `anproto`, `apds`, `andfs`, `anproto-app`), the URL-safe
+repository ID in `repo`, the publisher's public key in `publisher`, the
+full branch `ref`, the signed `updateId`, and the exact Git `commit`. Publisher
+keys and signed update IDs use standard padded base64.
+
+Create the release identity separately with `node cli/apds.mjs identity
+--data DIRECTORY`. Keep its private key outside the seed and the public
+relay. Sign the manifest with:
+
+```sh
+node bootstrap/sign-release.mjs "$RELEASE_IDENTITY" release.json > release.signed.json
+```
+
+Give the receiver the signed file and the trusted release public key through
+the release handoff. On the receiver, clone a seed containing
+`bootstrap/workspace.mjs`, install locked dependencies with
+`npm ci --omit=optional --ignore-scripts`, and disconnect the seed remote.
+
+```sh
+node bootstrap/workspace.mjs --manifest release.signed.json \
+  --release-key "$ANPROTO_RELEASE_KEY" --dest anproto-workspace \
+  --peer "$ANPROTO_PEER_ONE" --peer "$ANPROTO_PEER_TWO"
+```
+
+The runner starts a temporary loopback APDS store, downloads the signed
+updates and AndFS blocks through the Git peer WebSocket endpoint, and
+materializes the pinned revisions. It creates ordinary working checkouts
+from the verified local repositories and checks their exact commits and Git
+object integrity before moving them into the workspace. The destination's
+parent must exist. Use a fresh destination for each release.

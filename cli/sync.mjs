@@ -119,7 +119,7 @@ function isGitUpdate(body, repoId) {
 
 export async function pull(store, baseUrl, options = {}) {
   const base = baseUrl?.replace(/\/+$/, '')
-  const { transport, expectedRepo } = options
+  const { transport, expectedRepo, releaseRevision } = options
   const readPoll = transport ? async cursor => {
     const bytes = await transport.poll(cursor)
     requireThat(bytes instanceof Uint8Array && bytes.byteLength <= maxPollBytes, 'Invalid poll response')
@@ -251,6 +251,10 @@ export async function pull(store, baseUrl, options = {}) {
 
   requireThat(expectedRepo === undefined || recordPath(repoId) === expectedRepo,
     'Remote serves a different repository than requested')
+  if (releaseRevision) {
+    requireThat(transport && !previous, 'Release recovery requires a fresh peer-backed selection')
+    requireThat(publisher === releaseRevision.publisher, 'Repository publisher differs from release')
+  }
   const held = verified.filter(({ record, body }) =>
     (isGitRepo(body) && record.id === repoId) ||
     (belongsToRepo(body, repoId) && recordAuthor(record) === publisher))
@@ -447,16 +451,19 @@ export async function pull(store, baseUrl, options = {}) {
   }
   requireThat(updates.length > 0, 'Remote has no updates')
   const byId = new Map(updates.map(update => [update.record.id, update]))
-  const referenced = new Set()
-  for (const update of updates) {
-    const prev = update.body.previous ?? null
-    if (prev !== null) referenced.add(prev)
+  let head
+  if (releaseRevision) {
+    head = byId.get(releaseRevision.updateId)
+    requireThat(head?.body.ref === releaseRevision.ref && head.body.commit === releaseRevision.commit,
+      'Signed update differs from release or is missing')
+  } else {
+    const referenced = new Set(updates.map(update => update.body.previous))
+    const tips = updates.filter(update => !referenced.has(update.record.id))
+    requireThat(tips.length > 0, 'Update chain has no tip')
+    tips.sort((a, b) => (a.timestamp - b.timestamp) ||
+      (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
+    head = tips.at(-1)
   }
-  const tips = updates.filter(update => !referenced.has(update.record.id))
-  requireThat(tips.length > 0, 'Update chain has no tip')
-  tips.sort((a, b) => (a.timestamp - b.timestamp) ||
-    (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
-  const head = tips.at(-1)
 
   // Failures past the tip carry the incomplete update (and bundle, when a
   // bundle fetch fails) on the error, so the sync status can name what is
