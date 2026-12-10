@@ -4,7 +4,7 @@ import {
   listTree, mergeBase, readBlob, readCommit, repositoryName, resolveRefCommit, resolveRevision,
   selectedRepository, treeEntryType
 } from './repository.mjs'
-import { requireThat } from './storage.mjs'
+import { readSyncStatus, requireThat } from './storage.mjs'
 
 function sendJson(response, status, body) {
   response.writeHead(status, {
@@ -14,7 +14,7 @@ function sendJson(response, status, body) {
   }).end(JSON.stringify(body))
 }
 
-const errors = new Map([[400, 'invalid'], [404, 'missing'], [503, 'unavailable']])
+const errors = new Map([[400, 'invalid'], [404, 'missing'], [409, 'pending'], [503, 'unavailable']])
 
 function sendError(response, status, message) {
   sendJson(response, status, { error: errors.get(status), message })
@@ -132,7 +132,13 @@ export async function serveGitRead(root, verified, repoId, repoHash, pathname, q
       return
     }
     if (!revision || (view === 'compare' && (!base || !target))) {
-      sendError(response, 404, 'Published revision not found')
+      const pending = readSyncStatus(root).lastFailure?.pendingRevision
+      if (pending && pending.repoId === repoId && pending.ref === ref &&
+          pending.selectedUpdateId === selected.updateId && pending.commit === request.rev) {
+        sendError(response, 409, 'Waiting for Git bundle verification')
+      } else {
+        sendError(response, 404, 'Published revision not found')
+      }
       return
     }
     const gitBase = `/git/${repoHash}`

@@ -52,3 +52,17 @@ The reader prints its local clone URL. Confirm the expected branch tip with
 `git ls-remote`, clone from that URL, then run `git fsck --full` in the clone.
 The peer is needed for initial recovery. After recovery the reader can
 restart and serve its stored selection while the publisher is offline.
+
+## Test a signed update with a missing bundle
+
+From the APDS checkout, run `sh cli/test/apds-git.sh` after installing the
+locked dependencies. Set `ANBOT_TEST_APP_REPO` to a built ANProto App checkout
+to run the same assertions through its read-only gateway. The test uses
+temporary stores and keys on loopback.
+
+The test pushes B from A, temporarily withholds the AndFS manifest from the
+peer, and checks that the replica stores the signed update while its Git ref
+stays at A. The exact commit read for B returns HTTP 409 with
+`error: "pending"` until the manifest is restored and sync succeeds. The test
+then stops the writer, restarts the replica with an empty Git cache, and checks
+the ref, commit, file contents, and Git object integrity through the gateway.

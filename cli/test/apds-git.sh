@@ -86,13 +86,75 @@ node "$cli" discover --peer "$peer_ws" | node -e '
   if (repos.length !== 2 || !repos.some(repo => repo.id === process.argv[1])) process.exit(1)
 ' -- "$repo_id"
 GIT_ALLOW_PROTOCOL= ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
-kill "$writer_apds_pid"
-wait "$writer_apds_pid" 2>/dev/null || :
 ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" --headless &
 pids="$pids $!"
 wait_http "http://127.0.0.1:$peer_git/sync/status"
-git clone --quiet "http://127.0.0.1:$peer_git/git/${clone##*/}" "$scratch/clone"
-test "$(git -C "$scratch/clone" rev-parse HEAD)" = "$expected"
+reader_pid=$!
+reader_origin=http://127.0.0.1:$peer_git
+endpoint="$reader_origin"
+if [ -n "${ANBOT_TEST_APP_REPO:-}" ]; then
+  gateway_port=${ANBOT_TEST_GATEWAY_PORT:-18995}
+  env -u ANPROTO_GIT_REPOSITORIES -u WORKSPACE_GIT_UPSTREAM \
+    DATA_DIR="$scratch/app" APDS_ORIGIN="$peer_origin" PORT="$gateway_port" \
+    ANPROTO_GIT_UPSTREAM="$reader_origin" ANPROTO_GIT_REPO="$repo_id" \
+    node "$ANBOT_TEST_APP_REPO/serve-app-node.js" &
+  pids="$pids $!"
+  endpoint=http://127.0.0.1:$gateway_port
+fi
+git_url="$endpoint/git/$repo_id.git"
+commit_url="$endpoint/api/git/$repo_id/commit"
+wait_http "$commit_url?rev=$expected"
+test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$expected"
+
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" serve --data "$scratch/writer" \
+  --port "$writer_git" --enable-push > "$scratch/writer.log" &
+writer_git_pid=$!
+pids="$pids $writer_git_pid"
+wait_http "http://127.0.0.1:$writer_git/sync/status"
+echo 'Second revision' >> "$scratch/source/fixture.txt"
+git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qam second
+next=$(git -C "$scratch/source" rev-parse HEAD)
+tree=$(git -C "$scratch/source" rev-parse 'HEAD^{tree}')
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" push --data "$scratch/writer" \
+  --source "$scratch/source" --branch main --url "$clone"
+update=$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")
+record_url=$(node -p 'encodeURIComponent(process.argv[1])' "$update")
+bundle=$(curl -fsS "$writer_origin/records/$record_url" | node --input-type=module -e '
+  import { readFileSync } from "node:fs"
+  import { verifyGitRecord } from "./git-records.mjs"
+  import { recordAuthor } from "./core.mjs"
+  const record = JSON.parse(readFileSync(0, "utf8"))
+  const { body } = await verifyGitRecord(record, recordAuthor(record))
+  if (body.commit !== process.argv[1] || body.ref !== "refs/heads/main") process.exit(1)
+  console.log(body.bundle.id)
+' "$next")
+manifest="$scratch/writer-apds/andfs-blocks/$bundle"
+mv "$manifest" "$scratch/held-manifest"
+if ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" \
+    --peer "$peer_ws" --repo "$repo_id" > "$scratch/pending.log" 2>&1; then
+  echo 'Sync unexpectedly succeeded without the new manifest' >&2
+  exit 1
+fi
+grep -F "$bundle" "$scratch/pending.log"
+curl -fsS "$peer_origin/records/$record_url" >/dev/null
+test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$expected"
+test "$(curl -sS -o "$scratch/status.json" -w '%{http_code}' "$commit_url?rev=$next")" = 409
+test "$(node -p 'require(process.argv[1]).error' "$scratch/status.json")" = pending
+
+mv "$scratch/held-manifest" "$manifest"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+kill "$writer_git_pid" "$writer_apds_pid" "$reader_pid"
+wait "$writer_git_pid" "$writer_apds_pid" "$reader_pid" 2>/dev/null || :
+rm -rf "$scratch/peer/cache"
+ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" --headless &
+pids="$pids $!"
+wait_http "$commit_url?rev=$next"
+test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$next"
+curl -fsS "$endpoint/git/$repo_id/commit/$next/raw/fixture.txt" > "$scratch/served-fixture"
+cmp "$scratch/source/fixture.txt" "$scratch/served-fixture"
+printf 'Verified %s refs/heads/main %s -> %s (update %s, manifest %s)\n' "$repo_id" "$expected" "$next" "$update" "$bundle"
+git clone --quiet "$git_url" "$scratch/clone"
+test "$(git -C "$scratch/clone" rev-parse HEAD)" = "$next"
 test "$(git -C "$scratch/clone" rev-parse 'HEAD^{tree}')" = "$tree"
 cmp "$scratch/source/fixture.txt" "$scratch/clone/fixture.txt"
 git -C "$scratch/clone" fsck --full --no-dangling

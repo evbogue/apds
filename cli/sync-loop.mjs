@@ -118,7 +118,8 @@ export async function pullFromPeer(root, url, replication = {}) {
     recordAttempt({ ok: true, ...result })
     return result
   } catch (error) {
-    recordAttempt({ ok: false, error: error.message, updateId: error.updateId ?? null, bundleId: error.bundleId ?? null })
+    recordAttempt({ ok: false, error: error.message, updateId: error.updateId ?? null, bundleId: error.bundleId ?? null,
+      pendingRevision: error.pendingRevision })
     throw error
   }
 }

@@ -496,6 +496,8 @@ export async function pull(store, baseUrl, options = {}) {
         if (error && typeof error === 'object') {
           error.updateId ??= update.record.id
           error.bundleId ??= update.body.bundle.id
+          error.pendingRevision = { repoId, ref: head.body.ref, commit: head.body.commit,
+            selectedUpdateId: previous?.updateId ?? null }
         }
         throw error
       }

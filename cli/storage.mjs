@@ -195,7 +195,8 @@ export function recordSyncAttempt(root, outcome) {
       at: now,
       error: String(outcome.error?.message ?? outcome.error ?? 'Sync failed'),
       updateId: outcome.updateId ?? null,
-      bundleId: outcome.bundleId ?? null
+      bundleId: outcome.bundleId ?? null,
+      pendingRevision: outcome.pendingRevision
     }
   }
   persist(root, 'sync-status.json', JSON.stringify(status), true)
