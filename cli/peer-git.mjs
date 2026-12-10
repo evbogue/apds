@@ -1,6 +1,23 @@
 import { recordAuthor, recordPath, requireThat, utf8Encode, verifyBlock } from './core.mjs'
 import { verifyGitRecord } from './git-records.mjs'
 
+const maxBlockBytes = 1024 * 1024
+
+async function readHttpBlock(peerUrl, hash) {
+  const url = new URL('/andfs/blocks/' + hash, peerUrl)
+  url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+  requireThat(response.ok && response.body, 'HTTP block unavailable')
+  const buffer = new Uint8Array(maxBlockBytes)
+  let length = 0
+  for await (const chunk of response.body) {
+    requireThat(length + chunk.length <= buffer.length, 'HTTP block exceeds size limit')
+    buffer.set(chunk, length)
+    length += chunk.length
+  }
+  return buffer.subarray(0, length)
+}
+
 async function openPeer(address) {
   const url = new URL(address)
   requireThat(['ws:', 'wss:'].includes(url.protocol) && !url.username && !url.password,
@@ -31,6 +48,7 @@ async function openPeer(address) {
   }
   try { await exchange('open', () => {}) } catch (error) { socket.close(); throw error }
   async function request(packet) {
+    requireThat(socket.readyState === WebSocket.OPEN, 'WebSocket peer disconnected')
     try {
       const result = await exchange('message', () => socket.send(JSON.stringify(packet)))
       if (result instanceof ArrayBuffer) return new Uint8Array(result)
@@ -45,7 +63,7 @@ async function openPeer(address) {
       throw error
     }
   }
-  return { request, close: () => socket.close() }
+  return { request, httpBlock: hash => readHttpBlock(url, hash), close: () => socket.close() }
 }
 
 async function readPages(peer, request) {
@@ -119,13 +137,20 @@ export async function withGitPeers(addresses, operation) {
             return utf8Encode(JSON.stringify({ records, nextSince: next < ordered.length ? String(next) : null }))
           },
           async block(hash) {
+            requireThat(/^[A-Za-z0-9_-]{43}$/.test(hash), 'Invalid AndFS block hash')
             for (const source of sources) {
               try {
                 const bytes = await source.request({ op: 'block', hash })
-                if (bytes instanceof Uint8Array && bytes.length <= 1024 * 1024 && await verifyBlock(bytes, hash)) return bytes
+                if (bytes instanceof Uint8Array && bytes.length <= maxBlockBytes && await verifyBlock(bytes, hash)) return bytes
               } catch { /* Try another connected peer. */ }
             }
-            throw Error('No connected peer supplied AndFS block ' + hash)
+            for (const source of sources) {
+              try {
+                const bytes = await source.httpBlock(hash)
+                if (await verifyBlock(bytes, hash)) return bytes
+              } catch { /* Try another peer's HTTP AndFS endpoint. */ }
+            }
+            throw Error('No connected peer supplied AndFS block ' + hash + ' over WebSocket or HTTP')
           }
         }
       }

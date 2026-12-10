@@ -85,7 +85,13 @@ node "$cli" discover --peer "$peer_ws" | node -e '
   const repos = JSON.parse(require("node:fs").readFileSync(0))
   if (repos.length !== 2 || !repos.some(repo => repo.id === process.argv[1])) process.exit(1)
 ' -- "$repo_id"
-GIT_ALLOW_PROTOCOL= ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" --peer "$peer_ws" --repo "$repo_id"
+shim_port=${ANBOT_TEST_BLOCK_SHIM_PORT:-18996}
+node "$repo/test/andfs-transport-shim.mjs" "$writer_origin" "$shim_port" > "$scratch/shim.log" &
+pids="$pids $!"
+wait_http "http://127.0.0.1:$shim_port/records"
+GIT_ALLOW_PROTOCOL= ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" \
+  --peer "ws://127.0.0.1:$shim_port" --repo "$repo_id"
+grep -qF 'Dropped WebSocket on AndFS block request' "$scratch/shim.log"
 ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" --headless &
 pids="$pids $!"
 wait_http "http://127.0.0.1:$peer_git/sync/status"

@@ -59,21 +59,19 @@ async function main() {
   const previousOrigin = process.env.ANBOT_APDS_ORIGIN
   try {
     process.env.ANBOT_APDS_ORIGIN = await startRelay(relay)
-    await withGitPeers(values.peer, async peers => {
-      for (const entry of manifest.repositories) {
-        const state = join(work, entry.path)
-        initializeStore(state, work)
-        await pullFromPeer(state, undefined, {
-          transport: await peers.transport(entry.repo), expectedRepo: entry.repo, releaseRevision: entry
-        })
-        const selected = await selectedRepository(state, new Map())
-        const checkout = join(workspace, entry.path)
-        git('clone', '--quiet', '--no-local', '--branch', entry.ref.slice('refs/heads/'.length), '--', selected.bare, checkout)
-        requireThat(git('-C', checkout, 'rev-parse', 'HEAD') === entry.commit, 'Wrong checked-out commit: ' + entry.path)
-        git('-C', checkout, 'fsck', '--full')
-        git('-C', checkout, 'remote', 'remove', 'origin')
-      }
-    })
+    for (const entry of manifest.repositories) {
+      const state = join(work, entry.path)
+      initializeStore(state, work)
+      await withGitPeers(values.peer, async peers => pullFromPeer(state, undefined, {
+        transport: await peers.transport(entry.repo), expectedRepo: entry.repo, releaseRevision: entry
+      }))
+      const selected = await selectedRepository(state, new Map())
+      const checkout = join(workspace, entry.path)
+      git('clone', '--quiet', '--no-local', '--branch', entry.ref.slice('refs/heads/'.length), '--', selected.bare, checkout)
+      requireThat(git('-C', checkout, 'rev-parse', 'HEAD') === entry.commit, 'Wrong checked-out commit: ' + entry.path)
+      git('-C', checkout, 'fsck', '--full')
+      git('-C', checkout, 'remote', 'remove', 'origin')
+    }
     mkdirSync(destination)
     renameSync(workspace, destination)
     console.log('Verified ' + manifest.release + ' in ' + destination)

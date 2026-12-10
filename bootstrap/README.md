@@ -96,8 +96,9 @@ node bootstrap/workspace.mjs --manifest release.signed.json \
 ```
 
 The runner starts a temporary loopback APDS store, downloads the signed
-updates and AndFS blocks through the Git peer WebSocket endpoint, and
-materializes the pinned revisions. It creates ordinary working checkouts
+updates over the Git peer WebSocket endpoint, and materializes the pinned
+revisions from verified AndFS blocks. If WebSocket block transfer fails, it
+can fetch the same hash from an APDS peer's HTTP AndFS endpoint. It creates ordinary working checkouts
 from the verified local repositories and checks their exact commits and Git
 object integrity before moving them into the workspace. The destination's
 parent must exist. Use a fresh destination for each release.
