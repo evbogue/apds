@@ -6,7 +6,7 @@ import { createPrivateKey } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -74,6 +74,16 @@ try {
   const skip = page.getByRole('button', { name: 'Skip', exact: true })
   if (await skip.isVisible({ timeout: 1000 })) await skip.click()
   await page.getByRole('link', { name: 'Permalink at commit ' + base.commit }).waitFor()
+  const downloadBundle = page.getByRole('button', { name: 'Download bundle' })
+  await context.route('**/blocks/*', route => route.fulfill({ body: '{}' }), { times: 1 })
+  await downloadBundle.click()
+  await page.getByText('Bundle manifest failed verification.').waitFor()
+  const received = page.waitForEvent('download')
+  await downloadBundle.click()
+  const bundle = join(dir, 'browser.bundle')
+  await (await received).saveAs(bundle)
+  assert.equal(execFileSync('git', ['bundle', 'list-heads', bundle], { encoding: 'utf8' }).trim(),
+    base.commit + ' refs/heads/main')
   await page.getByRole('button', { name: 'Accept merge', exact: true }).click()
   const dialog = page.getByRole('dialog')
   await dialog.getByLabel('Merge proposal ID').fill(proposal)
