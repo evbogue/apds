@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process'
-import { createReadStream, existsSync, mkdirSync, openAsBlob, readFileSync, realpathSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { pipeline } from 'node:stream/promises'
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
   authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
-  resolveRefCommit, resolveRevision, selectedRepository, setGitWriters
+  createEmptyRepository, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
 } from './repository.mjs'
 import {
   createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
@@ -29,7 +29,7 @@ import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfil
 import { avatarStore } from './avatar-store.mjs'
 import { serveWiredoveImage } from './wiredove-image.mjs'
 import { updateParents } from './git-writers.mjs'
-import { verifyGitRecord } from './git-records.mjs'
+import { peekRecordType, verifyGitRecord } from './git-records.mjs'
 import { wiredoveGossip } from './wiredove-http.mjs'
 import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
 import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
@@ -41,10 +41,13 @@ import { serveGitRead } from './git-read-http.mjs'
 
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
+  apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
   apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ...] [--identity-data DIR] [--host HOST] [--port PORT]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
   apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
+  apds push    --data DIR --repo HASH [--source CHECKOUT] [--branch BRANCH] [--peer WS_URL ...]
+  apds clone   --data DIR --repo HASH [directory] --peer WS_URL [--peer WS_URL ...] [--update HASH]
   apds serve   --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID [--sync-interval SECONDS]
   apds discover --peer WS_URL [--peer WS_URL ...]
   apds discover --trystero-room ROOM
@@ -187,31 +190,9 @@ function compareRecords(a, b) {
 }
 
 async function pollRecords(root, cursor) {
-  const [records, posts, selection] = await Promise.all([
-    listVerifiedRecords(root), listVerifiedPosts(root), createFsStore(root).getSelection()
-  ])
-  const byId = new Map(records.map(entry => [entry.record.id, entry]))
-  const visible = new Set([selection.repoId])
-  for (let id = selection.policyId; id != null;) {
-    requireThat(!visible.has(id) && byId.has(id), 'Incomplete writer policy history')
-    visible.add(id)
-    id = byId.get(id).body.previousPolicy
-  }
-  const pending = [selection.updateId]
-  while (pending.length) {
-    const id = pending.pop()
-    if (visible.has(id)) continue
-    requireThat(byId.has(id), 'Incomplete selected update history')
-    visible.add(id)
-    pending.push(...updateParents(byId.get(id).body))
-  }
-  for (const post of await readPushAnnouncements(root)) {
-    if (post.receiptId) visible.add(post.receiptId)
-  }
-  const shared = records.filter(({ record }) =>
-    visible.has(record.id))
+  const [records, posts] = await Promise.all([listVerifiedRecords(root), listVerifiedPosts(root)])
   const approved = posts.filter(({ post }) => post.wiredove)
-  const verified = [...new Map([...shared, ...approved].map(entry => [entry.record.id, entry])).values()]
+  const verified = [...new Map([...records, ...approved].map(entry => [entry.record.id, entry])).values()]
   verified.sort(compareRecords)
   const after = cursor
     ? verified.filter(({ record, timestamp }) =>
@@ -395,10 +376,10 @@ function parseWebPath(rest) {
 }
 
 // Scoped byte URLs stay available to Wiredove and existing download links.
-function matchRawRoute(pathname, repoHash) {
+function matchRawRoute(pathname) {
   const scoped = /^\/git\/([A-Za-z0-9_-]+)(?:\/commit\/([0-9a-f]{40}))?\/raw\/(.+)$/.exec(pathname)
-  if (!scoped || !repoHash.startsWith(scoped[1])) return null
-  return { commit: scoped[2], path: parseWebPath(scoped[3]) }
+  if (!scoped) return null
+  return { repoHash: scoped[1], commit: scoped[2], path: parseWebPath(scoped[3]) }
 }
 
 async function serveRawPost(root, query, response) {
@@ -479,9 +460,75 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       if (stored) live?.broadcast(stored.signature, stored.content)
       return
     }
+    if (request.method === 'POST' && pathname === '/git/records' && !query) {
+      try {
+        const chunks = []
+        let size = 0
+        for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+          size += chunk.length
+          requireThat(size <= 2 * 1024 * 1024, 'Git record exceeds size limit')
+          chunks.push(chunk)
+        }
+        const record = parseJson(Buffer.concat(chunks, size))
+        const author = recordAuthor(record)
+        const { body } = await verifyGitRecord(record, author)
+        requireThat(['git-repo', 'git-writers'].includes(body.type), 'Only repository and writer records are accepted here')
+        if (body.type === 'git-writers') {
+          const store = createFsStore(root)
+          const bytes = await store.getRecord(body.repo.id)
+          requireThat(bytes, 'Repository record must be available before its writer policy')
+          const repoRecord = parseJson(bytes)
+          const repoOwner = recordAuthor(repoRecord)
+          const { body: repository } = await verifyGitRecord(repoRecord, repoOwner)
+          requireThat(repository.type === 'git-repo' && author === repoOwner,
+            'Only the repository owner can grant writers')
+          if (body.base === body.repo.id) {
+            let hasUpdates = false
+            for await (const candidate of store.publicRecords()) {
+              if (await peekRecordType(candidate.content) !== 'git-update') continue
+              try {
+                const { body: existing } = await verifyGitRecord(candidate, recordAuthor(candidate))
+                if (existing.repo?.id === body.repo.id && existing.ref === body.ref) hasUpdates = true
+              } catch { /* Ignore unrelated invalid records; the policy reader will reject them separately. */ }
+            }
+            requireThat(body.ref === (repository.defaultRef ?? 'refs/heads/master'),
+              'Invalid initial writer policy base')
+            requireThat(!hasUpdates, 'An empty repository policy cannot follow a branch update')
+            if (body.epoch === 1) requireThat(body.previousPolicy == null, 'Invalid initial writer policy chain')
+            else {
+              const previousBytes = await store.getRecord(body.previousPolicy)
+              requireThat(previousBytes, 'Previous writer policy is unavailable')
+              const previousRecord = parseJson(previousBytes)
+              const { body: previousPolicy } = await verifyGitRecord(previousRecord, recordAuthor(previousRecord))
+              requireThat(previousPolicy.type === 'git-writers' && previousPolicy.repo.id === body.repo.id &&
+                previousPolicy.base === body.repo.id && previousPolicy.ref === body.ref &&
+                previousPolicy.epoch + 1 === body.epoch && author === recordAuthor(previousRecord),
+              'Invalid initial writer policy chain')
+            }
+          } else {
+            const baseBytes = await store.getRecord(body.base)
+            requireThat(baseBytes, 'Writer policy base is unavailable')
+            const baseRecord = parseJson(baseBytes)
+            const { body: base } = await verifyGitRecord(baseRecord, recordAuthor(baseRecord))
+            requireThat(base.type === 'git-update' && base.repo?.id === body.repo.id && base.ref === body.ref &&
+              (base.policy === body.previousPolicy || (body.previousPolicy &&
+                (await store.getRecord(body.previousPolicy)) !== undefined)),
+            'Invalid writer policy base')
+          }
+        }
+        await createFsStore(root).putRecord(record.id, Buffer.from(JSON.stringify(record)))
+        response.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify({ id: record.id, status: 'published' }))
+        live?.broadcast(record.signature, record.content)
+      } catch (error) {
+        response.writeHead(400, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(JSON.stringify({ error: error.message }))
+      }
+      return
+    }
     if (request.method === 'GET') {
       if (pathname.startsWith('/api/git/')) {
-        await serveGitRead(root, verified, repoId, repoHash, pathname, query, response)
+        await serveGitRead(root, verified, pathname, query, response)
         return
       }
       if (pathname === '/wiredove/image') {
@@ -565,11 +612,10 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
         }
         return
       }
-      const route = matchRawRoute(pathname, repoHash)
+      const route = matchRawRoute(pathname)
       if (route) {
         try {
-          const selected = await selectedRepository(root, verified)
-          requireThat(selected.repoId === repoId, 'The served repository ID changed')
+          const selected = await selectedRepositoryById(root, route.repoHash, verified)
           let commit = route.commit
           if (!commit) {
             const rev = new URLSearchParams(query).get('rev')
@@ -595,8 +641,12 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
     const [, repositoryPath, endpoint] =
       /^(.+\.git)(\/(?:info\/refs|git-upload-pack|git-receive-pack|anbot-auth))$/.exec(pathname) ?? []
     const prefix = /^\/git\/([A-Za-z0-9_-]+)\.git$/.exec(repositoryPath)?.[1]
-    // This node exposes one repository, so every matching prefix is unique.
-    const matches = prefix && repoHash.startsWith(prefix)
+    const configuredMatch = prefix && repoHash.startsWith(prefix)
+    let requestedRepository = null
+    if (prefix && !configuredMatch && prefix.length === 43) {
+      try { requestedRepository = await selectedRepositoryById(root, prefix, verified) } catch { /* Unknown hash. */ }
+    }
+    const matches = configuredMatch || Boolean(requestedRepository)
     const advertise = request.method === 'GET' && endpoint === '/info/refs'
     const readAdvertisement = advertise && query === 'service=git-upload-pack'
     const writeAdvertisement = advertise && query === 'service=git-receive-pack'
@@ -636,8 +686,9 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
         }
         return
       }
-      const selected = await selectedRepository(root, verified)
-      requireThat(selected.repoId === repoId, 'The served repository ID changed')
+      const selected = configuredMatch
+        ? await selectedRepository(root, verified)
+        : requestedRepository
       serveGit(request, response, selected.bare, endpoint, query, write)
     } catch (error) {
       console.error(error.message)
@@ -694,13 +745,16 @@ async function main() {
     await import('../serve-node.mjs')
     return
   }
-  requireThat(['publish', 'writers', 'serve', 'push', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
+  requireThat(['init', 'publish', 'writers', 'serve', 'push', 'clone', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
     'profile', 'media', 'discover'].includes(command), help)
   const options = {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
   }
-  if (['publish', 'writers', 'serve'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (['init', 'publish', 'writers', 'serve'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (command === 'init') Object.assign(options, {
+    name: { type: 'string' }, branch: { type: 'string', default: 'master' }
+  })
   if (command === 'writers') {
     options.allow = { type: 'string', multiple: true }
     options['owner-only'] = { type: 'boolean' }
@@ -729,9 +783,15 @@ async function main() {
   if (command === 'push') {
     Object.assign(options, {
       source: { type: 'string', default: '.' },
-      branch: { type: 'string', default: 'main' },
-      url: { type: 'string' }
+      branch: { type: 'string' }, url: { type: 'string' }, repo: { type: 'string' },
+      peer: { type: 'string', multiple: true }
     })
+  }
+  if (command === 'clone') {
+    options.repo = { type: 'string' }
+    options.update = { type: 'string' }
+    options.directory = { type: 'string' }
+    options.peer = { type: 'string', multiple: true }
   }
   if (command === 'post') {
     options.text = { type: 'string' }
@@ -761,7 +821,7 @@ async function main() {
   }
   if (['sync', 'serve', 'discover'].includes(command)) options.peer = { type: 'string', multiple: true }
   if (['sync', 'serve'].includes(command)) options.repo = { type: 'string' }
-  const { values } = parseArgs({ args, options })
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: command === 'clone' })
   if (command === 'discover') {
     const roomName = values['trystero-room']
     requireThat(Boolean(values.peer?.length) !== Boolean(roomName) && !values['trystero-repo'],
@@ -783,6 +843,43 @@ async function main() {
   const gitIdentity = create => values['identity-data']
     ? loadIdentity(resolve(values['identity-data']))
     : loadIdentity(root, create)
+  if (command === 'init') {
+    requireThat(values.name, '--name is required')
+    initializeStore(root, dirname(root))
+    const identity = await gitIdentity(true)
+    const branch = values.branch.startsWith('refs/heads/') ? values.branch : 'refs/heads/' + values.branch
+    const result = await createEmptyRepository(root, identity, values.name, branch)
+    console.log(JSON.stringify(result))
+    return
+  }
+  if (command === 'clone') {
+    requireThat(values.repo, '--repo hash is required')
+    const repoHash = peerRepoId(values.repo)
+    requireThat(values.peer?.length, 'At least one --peer is required')
+    initializeStore(root, dirname(root))
+    for (const peer of values.peer) {
+      const remote = parseNodeUrl(peer)
+      await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
+    }
+    requireThat(positionals.length <= 1 && !(values.directory && positionals.length), 'Specify one clone destination')
+    const directory = resolve(values.directory ?? positionals[0] ?? values.repo)
+    requireThat(!existsSync(directory), `Destination already exists: ${directory}`)
+    const scratch = mkdtempSync(join(dirname(directory), '.apds-clone-'))
+    try {
+      const materialized = values.update
+        ? await repositoryAtUpdate(root, repoHash, values.update, scratch)
+        : await selectedRepositoryById(root, repoHash, new Map())
+      execFileSync('git', [...gitOptions, 'clone', '--no-hardlinks', '--', materialized.bare, directory],
+        { env: gitEnv, stdio: 'inherit' })
+      if (values.update) execFileSync('git', [...gitOptions, '-C', directory, 'checkout', '--detach', materialized.commit],
+        { env: gitEnv, stdio: 'inherit' })
+      const commit = materialized.commit ?? null
+      console.log(JSON.stringify({ repo: repoHash, update: materialized.updateId, commit: commit || null, directory }))
+    } finally {
+      rmSync(scratch, { recursive: true, force: true })
+    }
+    return
+  }
   if (command === 'writers') {
     requireThat(!values.allow?.length || !values['owner-only'], 'Choose --allow or --owner-only')
     const changing = values.allow || values['owner-only']
@@ -861,9 +958,31 @@ async function main() {
     return
   }
   if (command === 'push') {
-    requireThat(values.url, '--url is required')
     const identity = await loadIdentity(root)
-    const pushed = await pushWithIdentity(identity, values.url, values.source, values.branch)
+    if (values.repo) {
+      requireThat(!values.url, 'Use either --repo or --url')
+      const repoHash = peerRepoId(values.repo)
+      const peers = values.peer ?? []
+      for (const peer of peers) {
+        const remote = parseNodeUrl(peer)
+        await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
+      }
+      const selection = await createFsStore(root).getSelection()
+      requireThat(selection && recordPath(selection.repoId) === repoHash,
+        'Sync the requested repository before pushing')
+      const branch = values.branch ?? selection.ref.slice('refs/heads/'.length)
+      requireThat(selection.ref === `refs/heads/${branch}`, 'Push branch does not match the selected repository ref')
+      const source = realpathSync(checkoutRoot(realpathSync(values.source)))
+      const fromSource = relative(source, root)
+      requireThat(fromSource === '..' || fromSource.startsWith('..' + sep) || isAbsolute(fromSource),
+        'Keep the data directory outside the source checkout')
+      const result = await publish(root, identity, source, branch, undefined, undefined, undefined)
+      console.log(JSON.stringify({ ...result, signer: identity.author }))
+      return
+    }
+    requireThat(values.url, '--url is required')
+    const branch = values.branch ?? 'main'
+    const pushed = await pushWithIdentity(identity, values.url, values.source, branch)
     if (pushed) {
       const { commit, repoId, origin, branch, subject } = pushed
       const target = new URL(origin)

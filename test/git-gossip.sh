@@ -34,7 +34,7 @@ publish() {
 }
 publish > "$scratch/initial.json"
 repo=$(node -p 'Buffer.from(require(process.argv[1]).repoId, "base64").toString("base64url")' "$scratch/initial.json")
-env APDS_GIT_REPOS="$repo" APDS_PEER="ws://127.0.0.1:$source_port" APDS_DATA_DIR="$scratch/peer-apds" APDS_PORT="$peer_port" node "$apds/serve-node.mjs" > "$scratch/peer.log" &
+env APDS_GIT_REPOS= APDS_PEER="ws://127.0.0.1:$source_port" APDS_DATA_DIR="$scratch/peer-apds" APDS_PORT="$peer_port" node "$apds/serve-node.mjs" > "$scratch/peer.log" &
 peer_pid=$!
 wait_http "$peer_origin/gossip/poll"
 for attempt in $(seq 1 40); do

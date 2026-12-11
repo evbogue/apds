@@ -217,6 +217,7 @@ export async function pull(store, baseUrl, options = {}) {
   const repos = verified.filter(({ body }) => isGitRepo(body))
   let repoId
   let publisher
+  let repoBody
   let localCurrent = null
   if (previous) {
     // An incremental page may contain only social records or no records:
@@ -229,25 +230,26 @@ export async function pull(store, baseUrl, options = {}) {
     const repoBytes = await store.getRecord(repoId)
     requireThat(repoBytes, 'Local repository record is missing')
     const repoRecord = parseJson(repoBytes)
-    const repoBody = (await verifyGitRecord(repoRecord, recordAuthor(repoRecord))).body
+    repoBody = (await verifyGitRecord(repoRecord, recordAuthor(repoRecord))).body
     requireThat(isGitRepo(repoBody), 'Local repository record is invalid')
     publisher = recordAuthor(repoRecord)
-    const currentBytes = await store.getRecord(previous.updateId)
-    requireThat(currentBytes, 'Local selected update is missing')
-    const currentRecord = parseJson(currentBytes)
-    const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
-    requireThat(isGitUpdate(currentBody, repoId) && currentBody.ref === previous.ref, 'Local selected update is invalid')
-    await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, publisher, previous.updateId)
-    localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
-    if (repos.length > 0) {
-      requireThat(repos.some(({ record }) => record.id === repoId),
-        'Remote serves a different repository')
+    if (previous.updateId) {
+      const currentBytes = await store.getRecord(previous.updateId)
+      requireThat(currentBytes, 'Local selected update is missing')
+      const currentRecord = parseJson(currentBytes)
+      const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
+      requireThat(isGitUpdate(currentBody, repoId) && currentBody.ref === previous.ref, 'Local selected update is invalid')
+      await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, publisher, previous.updateId)
+      localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
     }
   } else {
-    requireThat(repos.length === 1, repos.length === 0
-      ? 'Remote serves no repository' : 'Remote serves multiple repositories')
-    repoId = repos[0].record.id
-    publisher = recordAuthor(repos.find(({ record }) => record.id === repoId).record)
+    const matches = expectedRepo === undefined ? repos : repos.filter(({ record }) => recordPath(record.id) === expectedRepo)
+    requireThat(matches.length === 1, matches.length === 0
+      ? 'Remote serves no matching repository' : 'Select a repository hash when the peer serves multiple repositories')
+    const repoEntry = matches[0]
+    repoId = repoEntry.record.id
+    publisher = recordAuthor(repoEntry.record)
+    repoBody = repoEntry.body
   }
 
   requireThat(expectedRepo === undefined || recordPath(repoId) === expectedRepo,
@@ -261,7 +263,7 @@ export async function pull(store, baseUrl, options = {}) {
     body?.type === 'git-writers' && body.repo.id === repoId && recordAuthor(record) === publisher)
     .map(({ body }) => body.ref))
   requireThat(previous || policyRefs.size <= 1, 'Select a Git ref before syncing multiple writer policies')
-  const ref = previous?.ref ?? [...policyRefs][0]
+  const ref = previous?.ref ?? [...policyRefs][0] ?? repoBody?.defaultRef ?? 'refs/heads/master'
   const { id: policyId, policies } = await chooseWriterPolicy(
     read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
   const policy = policies.get(policyId)
@@ -288,7 +290,7 @@ export async function pull(store, baseUrl, options = {}) {
     }
     // The selected update is the walk cutoff even when the incremental
     // page does not repeat it.
-    if (previous) heldBefore.add(previous.updateId)
+    if (previous?.updateId) heldBefore.add(previous.updateId)
   }
   let stored = 0
   for (const { record } of held) {
@@ -468,6 +470,16 @@ export async function pull(store, baseUrl, options = {}) {
     if (!allowedUpdate(entry)) continue
     updates.push({ ...entry, timestamp: envelopeTimestamp(entry.record.signature) })
   }
+  if (!updates.length && !previous) {
+    requireThat(isGitRepo(repoBody) && (repoBody.defaultRef ?? ref) === ref,
+      'Invalid empty repository genesis')
+    const selection = { repoId, ref, updateId: null, policyId }
+    await store.putSelection(selection, expectedSelection)
+    return { repoId, ref, updateId: null, stored, fetched: 0, posts, gaps, limitsHit, nextSince, cursorReplay }
+  }
+  if (!updates.length && previous && !previous.updateId) {
+    return { repoId, ref, updateId: null, stored, fetched: 0, posts, gaps, limitsHit, nextSince, cursorReplay }
+  }
   // Resolve Git ancestry against both newly verified records and the
   // verified local selection: the locally selected update joins the tip
   // race, so a stale page tip cannot move the selection backward and a
@@ -485,7 +497,9 @@ export async function pull(store, baseUrl, options = {}) {
   let tips = updates.filter(update => !referenced.has(update.record.id))
   if (policy) {
     const eligible = updates.filter(update => update.body.policy === policyId)
-    const epoch = await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
+    const epoch = eligible.length
+      ? await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
+      : new Map()
     const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
     tips = eligible.filter(update => !parents.has(update.record.id))
     requireThat(new Set(tips.map(update => update.body.commit)).size <= 1,
@@ -523,8 +537,12 @@ export async function pull(store, baseUrl, options = {}) {
       }
     }
 
-    if (transport && previous) {
+    if (transport && previous?.updateId) {
       requireThat(seen.has(previous.updateId), 'Peer does not extend the selected update')
+    }
+    if (previous && !previous.updateId) {
+      requireThat(head.body.previous == null && (!policy || head.body.policy === policyId),
+        'First Git update must extend the empty repository base')
     }
 
     if (previous?.updateId === head.record.id && segment.length === 0) {

@@ -14,7 +14,6 @@ import {
 } from './core.mjs'
 import { apdsGitStore } from './apds-git-store.mjs'
 import { createGitRecord, isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
-import { updateParents } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { createAndFS, MAX_MANIFEST } from './vendor/andfs/andfs.js'
 
@@ -235,31 +234,15 @@ export async function readRecordAuthor(root, id) {
 // Enumerate the selected signed Git history from APDS.
 export async function listVerifiedRecords(root) {
   const store = createFsStore(root)
-  const selection = await store.getSelection()
-  if (!selection) return []
-  const records = new Map()
-  const read = async id => {
-    requireThat(!records.has(id), 'Cyclic or duplicate Git record')
-    const bytes = await store.getRecord(id)
-    requireThat(bytes, 'Missing APDS Git record: ' + id)
-    const record = parseJson(bytes)
-    const { timestamp, body } = await verifyGitRecord(record, recordAuthor(record))
-    records.set(id, { record, timestamp, body })
-    return body
+  const records = []
+  for await (const record of store.publicRecords()) {
+    if (!isGitRecordType(await peekRecordType(record.content))) continue
+    try {
+      const { timestamp, body } = await verifyGitRecord(record, recordAuthor(record))
+      records.push({ record, timestamp, body })
+    } catch { /* A public inventory can contain unrelated or malformed records. */ }
   }
-  await read(selection.repoId)
-  for (let id = selection.policyId; id != null;) {
-    id = (await read(id)).previousPolicy
-  }
-  const pending = [selection.updateId]
-  while (pending.length) {
-    const id = pending.pop()
-    if (records.has(id)) continue
-    const update = await read(id)
-    if (update.pushId && !records.has(update.pushId)) await read(update.pushId)
-    pending.push(...updateParents(update))
-  }
-  return [...records.values()]
+  return records
 }
 
 // Every stored post that verifies, with its signer-asserted payload

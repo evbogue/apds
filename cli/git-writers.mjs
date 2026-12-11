@@ -51,9 +51,12 @@ export async function chooseWriterPolicy(read, repoId, owner, knownId, candidate
     if (!distinct.size) return { id, policies }
     const [[next, policy]] = distinct
     const base = await read(policy.base)
-    requireThat(base.body.type === 'git-update' && base.body.repo.id === repoId && base.body.ref === ref &&
+    const emptyBase = base.body.type === 'git-repo' && base.record.id === repoId &&
+      policy.base === repoId && (base.body.defaultRef ?? ref) === ref
+    const updateBase = base.body.type === 'git-update' && base.body.repo.id === repoId && base.body.ref === ref &&
       (base.body.policy === id || (id && policy.base === policies.get(id)?.base)) &&
-      writerAllowed(policies.get(base.body.policy), base.author, owner, ref), 'Invalid writer policy base')
+      writerAllowed(policies.get(base.body.policy), base.author, owner, ref)
+    requireThat(emptyBase || updateBase, 'Invalid writer policy base')
     policies.set(next, policy)
     id = next
     epoch++
@@ -78,9 +81,11 @@ export function updateParents(update) {
 export async function walkWriterEpoch(read, repoId, owner, policyId, policy, heads) {
   const entries = new Map()
   const pending = [...heads]
+  let reachedBase = false
   while (pending.length) {
     const id = pending.pop()
-    if (id === policy.base || entries.has(id)) continue
+    if (id === policy.base) { reachedBase = true; continue }
+    if (entries.has(id)) continue
     requireThat(entries.size < 32768, 'Writer update history exceeds limit')
     const entry = await read(id)
     const { body, author } = entry
@@ -88,7 +93,10 @@ export async function walkWriterEpoch(read, repoId, owner, policyId, policy, hea
       body.ref === policy.ref && body.policy === policyId &&
       writerAllowed(policy, author, owner, body.ref), 'Git update does not extend its writer policy base')
     entries.set(id, entry)
-    pending.push(...updateParents(body))
+    const parents = updateParents(body)
+    if (!parents.length && policy.base === repoId && body.previous == null) reachedBase = true
+    pending.push(...parents)
   }
+  requireThat(reachedBase, 'Git update does not extend its writer policy base')
   return entries
 }

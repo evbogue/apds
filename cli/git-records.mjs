@@ -39,7 +39,13 @@ function isBundleId(value) {
 }
 
 const isCommit = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value)
-const isRef = value => typeof value === 'string' && value.startsWith('refs/heads/')
+const isRef = value => {
+  if (typeof value !== 'string' || !value.startsWith('refs/heads/') || value.length > 1024) return false
+  const name = value.slice('refs/heads/'.length)
+  return Boolean(name) && !/[\x00-\x20~^:?*[\\\]]/.test(name) && !name.includes('..') &&
+    !name.includes('@{') && !name.includes('//') && !name.endsWith('/') && !name.endsWith('.') &&
+    name.split('/').every(part => part && part !== '.' && part !== '..' && !part.endsWith('.lock'))
+}
 
 function validateRepoRef(repo) {
   requireThat(repo && typeof repo === 'object' && repo.format === 'anproto' && isHash(repo.id),
@@ -55,7 +61,8 @@ function validateFields(fields) {
   requireThat(fields?.anbot === 1 && typeof fields.type === 'string', 'Expected a Git record')
   switch (fields.type) {
     case 'git-repo':
-      requireThat(typeof fields.name === 'string', 'Invalid repository record')
+      requireThat(typeof fields.name === 'string' &&
+        (fields.defaultRef === undefined || isRef(fields.defaultRef)), 'Invalid repository record')
       break
     case 'git-writers':
       validateRepoRef(fields.repo)
@@ -71,9 +78,9 @@ function validateFields(fields) {
       requireThat(isRef(fields.ref) && fields.objectFormat === 'sha1' && isCommit(fields.commit),
         'Invalid Git update')
       validateBundle(fields.bundle)
-      requireThat(fields.policy === undefined || (isHash(fields.policy) && isHash(fields.previous)),
+      requireThat(fields.policy === undefined || isHash(fields.policy),
         'Invalid update policy')
-      requireThat(fields.mergeParents === undefined || (fields.policy && Array.isArray(fields.mergeParents) &&
+      requireThat(fields.mergeParents === undefined || (fields.policy && isHash(fields.previous) && Array.isArray(fields.mergeParents) &&
         fields.mergeParents.length > 0 && fields.mergeParents.length <= 8 && fields.mergeParents.every(isHash) &&
         new Set([fields.previous, ...fields.mergeParents]).size === fields.mergeParents.length + 1),
         'Invalid Git merge parents')

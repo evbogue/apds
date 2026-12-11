@@ -37,6 +37,40 @@ The clone path is `/git/<repository-hash>.git`. You can shorten the hash to a
 case-sensitive prefix that uniquely matches a repository on that node. The
 publish command prints the full hash for a stable URL.
 
+### Empty repositories and delegated first pushes
+
+Create an empty repository under the owner's existing CLI identity, then grant
+the development key access before it has any commits:
+
+```sh
+apds identity --data "$HOME/.anproto-owner" > owner-key.txt
+apds init --data "$HOME/.anbot" --identity-data "$HOME/.anproto-owner" \
+  --name example --branch master
+apds identity --data "$HOME/.anproto-writer" > writer-key.txt
+apds writers --data "$HOME/.anbot" --identity-data "$HOME/.anproto-owner" \
+  --allow "$(cat writer-key.txt)"
+apds serve --data "$HOME/.anbot"
+```
+
+Copy the `repoHash` from `apds init` and the serving node URL to the writer's
+device. Set `ANBOT_APDS_ORIGIN` there to its local APDS store, then push from
+the committed checkout:
+
+```sh
+apds push --data "$HOME/.anproto-writer" --repo REPO_HASH \
+  --peer http://127.0.0.1:8787 --source . --branch master
+```
+
+This path first fetches the signed repository and writer policy, then signs the
+first `git-update` with the writer's own key and stores its bundle in APDS. It
+does not require the owner's private key on the writer's device. The writer can
+serve its selected update or let connected peers recover it.
+
+Clone by repository hash with `apds clone --data DIR --repo HASH --peer URL
+[directory]`. To pin one exact signed revision, add `--update UPDATE_HASH`; the
+resulting checkout has detached HEAD. Both forms verify the signed update
+history and bundle before creating the ordinary Git checkout.
+
 For a second machine, pass a reachable IPv4 address or hostname with `--host`
 on both commands. Use `--port` to override port 8787. The default binds only
 to loopback. Any client that can reach the listener can read the published Git

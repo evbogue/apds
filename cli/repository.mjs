@@ -5,9 +5,9 @@ import {
   createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
-import { readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
-import { recordAuthor } from './core.mjs'
-import { verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
+import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { base64Encode, decodeHash, recordAuthor } from './core.mjs'
+import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
 export const gitEnv = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
@@ -72,9 +72,21 @@ async function validateRepository(root, repoId) {
 
 async function materialize(root, selection, directory) {
   const author = await validateRepository(root, selection.repoId)
+  const bare = join(directory, 'serve.git')
+  if (selection.updateId == null) {
+    const repo = await readGitRecord(root, author, selection.repoId)
+    const ref = selection.ref ?? repo.defaultRef ?? 'refs/heads/master'
+    requireThat(ref === (repo.defaultRef ?? ref) && ref.startsWith('refs/heads/'),
+      'Invalid empty repository ref')
+    initBare(directory, bare)
+    git(bare, 'check-ref-format', ref)
+    git(bare, 'symbolic-ref', 'HEAD', ref)
+    return bare
+  }
   const store = createFsStore(root)
   const read = id => readSignedGitRecord(store, id)
-  const { body: update } = await readAuthorizedUpdate(read, selection.repoId, author, selection.updateId)
+  const selectedUpdate = await readAuthorizedUpdate(read, selection.repoId, author, selection.updateId)
+  const { body: update } = selectedUpdate
   requireThat(update?.anbot === 1 && update.type === 'git-update' &&
     update.repo?.format === 'anproto' && update.repo.id === selection.repoId &&
     update.bundle?.format === 'andfs-v1' && update.objectFormat === 'sha1' &&
@@ -82,7 +94,6 @@ async function materialize(root, selection, directory) {
     typeof update.ref === 'string' && update.ref.startsWith('refs/heads/') &&
     selection.ref === update.ref, 'Invalid update record')
 
-  const bare = join(directory, 'serve.git')
   const bundle = join(directory, 'recover.bundle')
   await recoverBundle(root, update.bundle.id, bundle)
   initBare(directory, bare)
@@ -96,13 +107,36 @@ async function materialize(root, selection, directory) {
   git(bare, 'update-ref', update.ref, update.commit)
   git(bare, 'symbolic-ref', 'HEAD', update.ref)
   git(bare, 'fsck', '--full', '--no-dangling')
+  const verifiedUpdates = new Map([[selection.updateId, selectedUpdate]])
+  const pendingUpdates = [selectedUpdate]
+  while (pendingUpdates.length) {
+    const child = pendingUpdates.pop()
+    const childBody = child.body
+    requireThat(childBody.ref === update.ref, 'Update history changes refs')
+    for (const parentId of updateParents(childBody)) {
+      let parent = verifiedUpdates.get(parentId)
+      if (!parent) {
+        requireThat(verifiedUpdates.size < 32768, 'Git update history exceeds limit')
+        parent = await readAuthorizedUpdate(read, selection.repoId, author, parentId)
+        verifiedUpdates.set(parentId, parent)
+        pendingUpdates.push(parent)
+      }
+      requireThat(parent.body.ref === update.ref, 'Update parent uses another ref')
+      verifyFastForward(bare, parent.body.commit, childBody.commit)
+    }
+  }
   if (update.policy) {
     const policy = (await readWriterPolicies(read, selection.repoId, author, update.policy)).get(update.policy)
     const history = await walkWriterEpoch(read, selection.repoId, author, update.policy, policy, [selection.updateId])
-    const base = await readAuthorizedUpdate(read, selection.repoId, author, policy.base)
-    requireThat(base.body.ref === update.ref, 'Writer policy base uses another ref')
+    const base = policy.base === selection.repoId
+      ? await readSignedGitRecord(store, selection.repoId)
+      : await readAuthorizedUpdate(read, selection.repoId, author, policy.base)
+    requireThat(base.body.type === 'git-repo'
+      ? (base.body.defaultRef ?? 'refs/heads/master') === update.ref && !update.previous
+      : base.body.ref === update.ref, 'Writer policy base uses another ref')
     for (const { body } of history.values()) {
       for (const id of updateParents(body)) {
+        if (id === policy.base && base.body.type === 'git-repo') continue
         const parent = id === policy.base ? base : history.get(id)
         verifyFastForward(bare, parent.body.commit, body.commit)
       }
@@ -133,7 +167,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     initBare(work, snapshot)
     git(snapshot, 'fetch', '--no-tags', '--no-write-fetch-head', source, commit)
     requireThat(git(snapshot, 'cat-file', '-t', commit) === 'commit', 'Expected a commit')
-    if (previous) {
+    if (previous?.updateId) {
       const owner = await validateRepository(root, previous.repoId)
       const store = createFsStore(root)
       const read = id => readSignedGitRecord(store, id)
@@ -149,6 +183,20 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       requireThat(!policy || selected.policy === policyId || previous.updateId === policy.base,
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
+    } else if (previous) {
+      const owner = await validateRepository(root, previous.repoId)
+      const repository = await readGitRecord(root, owner, previous.repoId)
+      requireThat((repository.defaultRef ?? 'refs/heads/master') === ref,
+        'Initial update must use the repository default branch')
+      const policyId = previous.policyId
+      if (policyId) {
+        const store = createFsStore(root)
+        const policies = await readWriterPolicies(id => readSignedGitRecord(store, id),
+          previous.repoId, owner, policyId)
+        const policy = policies.get(policyId)
+        requireThat(policy?.base === previous.repoId && policy.ref === ref &&
+          writerAllowed(policy, identity.author, owner, ref), 'This identity is not a writer for this ref')
+      } else requireThat(identity.author === owner, 'Only the repository owner may publish its first update')
     }
     git(snapshot, 'update-ref', ref, commit)
     const bundle = join(work, 'source.bundle')
@@ -156,7 +204,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     const bundleId = await storeBundle(root, bundle)
 
     const repoId = previous?.repoId ??
-      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name })
+      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref })
     const pushId = push && await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-push-receipt', repo: { format: 'anproto', id: repoId }, ...push
     })
@@ -196,12 +244,26 @@ export async function setGitWriters(root, identity, writers) {
   const epoch = (currentPolicy?.epoch ?? 0) + 1
   const id = await writeGitRecord(root, identity, {
     anbot: 1, type: 'git-writers', repo: { format: 'anproto', id: repoId },
-    ref, epoch, previousPolicy: policyId ?? null, base: updateId, writers
+    ref, epoch, previousPolicy: policyId ?? null, base: updateId ?? repoId, writers
   })
   const current = readState(root, 'selected.json')
   requireThat(current?.updateId === updateId && current.policyId === policyId, 'Selection changed. Sync and retry.')
   persist(root, 'selected.json', JSON.stringify({ ...selection, policyId: id }), true)
   return { repoId, ref, policyId: id, epoch, writers }
+}
+
+export async function createEmptyRepository(root, identity, name, ref = 'refs/heads/master') {
+  requireThat(typeof name === 'string' && name.trim().length > 0 && name.length <= 120,
+    'Repository name must be between 1 and 120 characters')
+  requireThat(ref.startsWith('refs/heads/'), 'Default branch must be a branch name')
+  const current = readState(root, 'selected.json')
+  requireThat(!current, 'This data directory already selects a repository')
+  const repoId = await writeGitRecord(root, identity, {
+    anbot: 1, type: 'git-repo', name: name.trim(), defaultRef: ref
+  })
+  const selection = { repoId, ref, updateId: null, policyId: null }
+  await createFsStore(root).putSelection(selection)
+  return { ...selection, repoHash: recordPath(repoId), owner: identity.author }
 }
 
 export async function authorizeSharedPush(root, author, ref) {
@@ -220,7 +282,7 @@ export async function stageReceive(root, identity, directory) {
   const selection = readState(root, 'selected.json')
   const bare = await materialize(root, selection, directory)
   const { ref, updateId, repoId } = selection
-  const before = git(bare, 'rev-parse', ref)
+  const before = gitOrNull(bare, 'rev-parse', ref)
   const hooks = join(bare, 'hooks')
   mkdirSync(hooks, { recursive: true })
   writeFileSync(join(hooks, 'pre-receive'), `#!/bin/sh
@@ -238,7 +300,7 @@ done
       if (commit === before) return
       const intent = await verifyPushAnnouncement(announcement, author, repoId)
       requireThat(intent.ref === ref && intent.commit === commit, 'Announcement does not match pushed ref and commit')
-      const range = `${before}..${commit}`
+      const range = before ? `${before}..${commit}` : commit
       const count = Number(git(bare, 'rev-list', '--count', range))
       const commits = git(bare, 'rev-list', '--max-count=20', range).split('\n').map(hash => ({
         hash, subject: git(bare, 'show', '-s', '--format=%<(240,trunc)%s', hash)
@@ -253,6 +315,7 @@ export async function readPushAnnouncements(root) {
   const selection = readState(root, 'selected.json')
   if (!selection) return []
   const { repoId, updateId } = selection
+  if (!updateId) return []
   const publisher = await validateRepository(root, repoId)
   const store = createFsStore(root)
   const read = id => readSignedGitRecord(store, id)
@@ -284,23 +347,110 @@ export async function readPushAnnouncements(root) {
 export async function selectedRepository(root, verified) {
   const selection = readState(root, 'selected.json')
   requireThat(selection, 'Publish a repository before serving it')
-  const { repoId, updateId } = selection
-  const key = JSON.stringify([repoId, selection.ref, updateId])
+  return selectedRepositoryById(root, recordPath(selection.repoId), verified)
+}
+
+export async function selectedRepositoryById(root, repoHash, verified) {
+  requireThat(/^[A-Za-z0-9_-]{43}$/.test(repoHash), 'Invalid repository hash')
+  const store = createFsStore(root)
+  let repoRecord
+  for await (const record of store.publicRecords()) {
+    if (recordPath(record.id) === repoHash && await peekRecordType(record.content) === 'git-repo') {
+      repoRecord = record
+      break
+    }
+  }
+  requireThat(repoRecord, 'Repository not found')
+  const repoId = repoRecord.id
+  const owner = recordAuthor(repoRecord)
+  const { body: repo } = await verifyGitRecord(repoRecord, owner)
+  const repoSelections = join(root, 'repo-selections')
+  const durable = readState(root, 'selected.json')
+  const knownSelection = durable?.repoId === repoRecord.id
+    ? durable : readState(repoSelections, repoHash + '.json')
+  const all = []
+  for await (const record of store.publicRecords()) {
+    if (!isGitRecordType(await peekRecordType(record.content))) continue
+    try {
+      const { body } = await verifyGitRecord(record, recordAuthor(record))
+      all.push({ record, body })
+    } catch { /* Ignore unrelated or malformed records. */ }
+  }
+  const ref = repo.defaultRef ?? 'refs/heads/master'
+  const candidates = all.filter(({ body }) => body.repo?.id === repoId)
+  const knownPolicy = knownSelection?.repoId === repoId ? knownSelection.policyId : null
+  const read = id => readSignedGitRecord(store, id)
+  let { id: policyId, policies } = await chooseWriterPolicy(
+    read, repoId, owner, knownPolicy, candidates, ref)
+  let policy = policies.get(policyId)
+  const updates = candidates.filter(({ record, body }) => body.type === 'git-update' && body.ref === ref &&
+    (!policyId || body.policy === policyId) &&
+    (!body.policy || policies.has(body.policy)) && writerAllowed(policies.get(body.policy), recordAuthor(record), owner, ref))
+  let choices = updates
+  if (policyId) {
+    const eligible = updates.filter(({ body }) => body.policy === policyId)
+    if (eligible.length) {
+      const history = await walkWriterEpoch(read, repoId, owner, policyId, policy,
+        eligible.map(({ record }) => record.id))
+      const parentIds = new Set([...history.values()].flatMap(entry => updateParents(entry.body)))
+      choices = eligible.filter(({ record }) => !parentIds.has(record.id))
+    } else if (policy.base !== repoId) {
+      const base = await read(policy.base)
+      choices = [{ record: base.record, body: base.body }]
+    } else choices = []
+  } else {
+    const parentIds = new Set(updates.flatMap(({ body }) => updateParents(body)))
+    choices = updates.filter(({ record }) => !parentIds.has(record.id))
+  }
+  requireThat(new Set(choices.map(({ body }) => body.commit ?? null)).size <= 1,
+    'Repository has conflicting authorized updates')
+  choices.sort((a, b) => a.record.id.localeCompare(b.record.id))
+  const update = choices.at(-1)
+  let selection = { repoId, ref, updateId: update?.record.id ?? null, policyId: policyId ?? null }
+  const { updateId } = selection
+  let key = JSON.stringify([repoId, selection.ref, updateId])
   let bare = verified.get(key)
   if (!bare || !existsSync(bare)) {
     const cache = join(root, 'cache')
     mkdirSync(cache, { mode: 0o700, recursive: true })
-    const work = mkdtempSync(join(cache, 'publication-'))
+    let work = mkdtempSync(join(cache, 'publication-'))
     try {
-      bare = await materialize(root, selection, work)
-      rmSync(join(work, 'recover.bundle'))
+      try {
+        bare = await materialize(root, selection, work)
+      } catch (error) {
+        if (!knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
+        rmSync(work, { recursive: true, force: true })
+        work = mkdtempSync(join(cache, 'publication-'))
+        selection = { ...knownSelection }
+        policyId = knownSelection.policyId ?? null
+        policies = policyId ? await readWriterPolicies(read, repoId, owner, policyId) : new Map()
+        policy = policies.get(policyId)
+        key = JSON.stringify([repoId, selection.ref, selection.updateId])
+        bare = await materialize(root, selection, work)
+      }
+      rmSync(join(work, 'recover.bundle'), { force: true })
       verified.set(key, bare)
+      mkdirSync(repoSelections, { mode: 0o700, recursive: true })
+      persist(repoSelections, repoHash + '.json', JSON.stringify(selection), true)
     } catch (error) {
       rmSync(work, { recursive: true, force: true })
       throw error
     }
   }
-  return { repoId, ref: selection.ref, updateId, bare }
+  return { repoId, ref: selection.ref, updateId, commit: update?.body.commit ?? null, policyId: policyId ?? null,
+    policyEpoch: policy?.epoch ?? 0, writers: policy?.writers ?? [], bare, owner, name: repo.name }
+}
+
+export async function repositoryAtUpdate(root, repoHash, updateId, directory) {
+  requireThat(/^[A-Za-z0-9_-]{43}$/.test(repoHash), 'Invalid repository hash')
+  const store = createFsStore(root)
+  const repoId = base64Encode(decodeHash(repoHash, 32, true))
+  const owner = await validateRepository(root, repoId)
+  const update = await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, owner, updateId)
+  requireThat(update.body.type === 'git-update', 'Update hash does not identify a repository revision')
+  const selection = { repoId, ref: update.body.ref, updateId, policyId: update.body.policy ?? null }
+  const bare = await materialize(root, selection, directory)
+  return { repoId, ref: selection.ref, updateId, commit: update.body.commit, bare }
 }
 
 // Verify a selection through the full materialize path in a disposable
@@ -311,7 +461,7 @@ export async function verifySelection(root, selection) {
   try {
     const bare = await materialize(root, selection, directory)
     const previous = readState(root, 'selected.json')
-    if (previous && previous.updateId !== selection.updateId) {
+    if (previous?.updateId && previous.updateId !== selection.updateId) {
       requireThat(previous.repoId === selection.repoId && previous.ref === selection.ref,
         'Git update does not match the selected repository and ref')
       const author = await readRecordAuthor(root, previous.repoId)

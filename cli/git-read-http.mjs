@@ -2,7 +2,7 @@ import { renderMarkdown, resolveRepoPath } from './markdown.mjs'
 import {
   commitDiff, commitFiles, compareCommits, compareDiff, compareFiles, listCommits, listRefs,
   listTree, mergeBase, readBlob, readCommit, repositoryName, resolveRefCommit, resolveRevision,
-  selectedRepository, treeEntryType
+  selectedRepositoryById, treeEntryType
 } from './repository.mjs'
 import { requireThat } from './storage.mjs'
 
@@ -81,9 +81,9 @@ function readReadme(bare, commit, gitBase) {
   return null
 }
 
-export async function serveGitRead(root, verified, repoId, repoHash, pathname, query, response) {
+export async function serveGitRead(root, verified, pathname, query, response) {
   const route = /^\/api\/git\/([A-Za-z0-9_-]+)\/(overview|tree|blob|refs|commits|commit|diff|compare)$/.exec(pathname)
-  if (!route || !repoHash.startsWith(route[1])) {
+  if (!route) {
     sendError(response, 404, 'Repository or Git read view not found')
     return
   }
@@ -97,11 +97,27 @@ export async function serveGitRead(root, verified, repoId, repoHash, pathname, q
   }
 
   try {
-    const selected = await selectedRepository(root, verified)
-    requireThat(selected.repoId === repoId, 'The served repository ID changed')
+    const selected = await selectedRepositoryById(root, route[1], verified)
+    const repoId = selected.repoId
+    const repoHash = route[1]
     const { bare, ref } = selected
     const head = resolveRefCommit(bare, ref)
-    requireThat(head, 'Cannot resolve the selected Git publication')
+    if (!head) {
+      const repository = { id: repoHash, recordId: repoId, owner: selected.owner,
+        name: selected.name, ref: selected.ref, updateId: selected.updateId, policyId: selected.policyId,
+        policyEpoch: selected.policyEpoch ?? 0, writers: selected.writers ?? [] }
+      const path = request.path
+      if (view === 'refs') {
+        sendJson(response, 200, { repository, revision: { ref, commit: null, empty: true }, path, branches: [], tags: [] })
+        return
+      }
+      if (view === 'overview' || view === 'tree') {
+        sendJson(response, 200, { repository, revision: { ref, commit: null, empty: true }, path, entries: [] })
+        return
+      }
+      sendError(response, 404, 'Repository has no commits yet')
+      return
+    }
     const reachable = commit => commit === head || mergeBase(bare, commit, head) === commit
     const resolvePublished = token => {
       if (token === null) return { ref, commit: head }
@@ -137,7 +153,9 @@ export async function serveGitRead(root, verified, repoId, repoHash, pathname, q
     }
     const gitBase = `/git/${repoHash}`
     const { path, offset } = request
-    const body = { repository: { id: repoHash, name: await repositoryName(root, repoId) }, revision, path }
+    const body = { repository: { id: repoHash, recordId: repoId, owner: selected.owner,
+      name: selected.name, ref: selected.ref, updateId: selected.updateId, policyId: selected.policyId,
+      policyEpoch: selected.policyEpoch ?? 0, writers: selected.writers ?? [] }, revision, path }
     if (view === 'refs') {
       const { branches, tags } = listRefs(bare)
       const visible = entry => reachable(entry.commit)
