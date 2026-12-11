@@ -131,15 +131,21 @@ assert.equal(fields.commit, pin.commit)
 assert.equal(fields.proposal, proposal)
 const post = record => fetch(gateway, { method: 'POST', body: JSON.stringify(record) })
 assert.equal((await post(await createGitRecord(fork, fields))).status, 400)
-const record = await createGitRecord(owner, fields)
-const accepted = await post(record)
-assert.equal(accepted.status, 201, await accepted.clone().text())
-assert.equal((await accepted.json()).id, record.id)
-assert.equal((await post(record)).status, 201) // exact retry
-const stale = await get()
-assert.equal(stale.status, 400)
-writeFileSync(dir + '/accepted', JSON.stringify({ commit: fields.commit }))
+// When a built App is supplied, the browser performs this write instead.
+if (!process.env.ANBOT_TEST_APP_CHECKOUT) {
+  const record = await createGitRecord(owner, fields)
+  const accepted = await post(record)
+  assert.equal(accepted.status, 201, await accepted.clone().text())
+  assert.equal((await accepted.json()).id, record.id)
+  assert.equal((await post(record)).status, 201) // exact retry
+  const stale = await get()
+  assert.equal(stale.status, 400)
+  writeFileSync(dir + '/accepted', JSON.stringify({ commit: fields.commit }))
+}
 JS
+  if [ -n "${ANBOT_TEST_APP_CHECKOUT:-}" ]; then
+    node "$root/cli/test/browser-acceptance.mjs" "$ANBOT_TEST_APP_CHECKOUT" "$tmp" "$origin" "$repo" "$proposal" "$ANBOT_APDS_ORIGIN"
+  fi
 else
 node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/owner" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/accepted"
@@ -162,4 +168,4 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$c" node "$cli" clone "$repo" \
 test "$(git -C "$tmp/checkout-c" rev-parse HEAD)" = "$tip"
 cmp "$tmp/source/payload.bin" "$tmp/checkout-c/payload.bin"
 git -C "$tmp/checkout-c" fsck --full
-echo 'PASS: browser-shaped pinned fork proposal, upstream owner acceptance, stale proposal rejection and third-peer exact binary recovery'
+echo 'PASS: pinned fork proposal, upstream owner acceptance, stale proposal rejection and third-peer exact binary recovery'
