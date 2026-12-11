@@ -52,9 +52,12 @@ function validateRepoRef(repo) {
     'Invalid repository reference')
 }
 
+// A pinned head: repo + exact signed update + commit. Fork anchors and
+// merge proposals pin heads this way; neither moves any ref by itself.
 function validatePinnedHead(head) {
-  validateRepoRef(head)
-  requireThat(isHash(head.update) && isCommit(head.commit), 'Invalid pinned Git head')
+  requireThat(head && typeof head === 'object' && head.format === 'anproto' &&
+    isHash(head.id) && isHash(head.update) && isCommit(head.commit),
+  'Invalid pinned repository head')
 }
 
 function validateBundle(bundle) {
@@ -71,10 +74,12 @@ function validateFields(fields) {
       if (fields.forkOf !== undefined) validatePinnedHead(fields.forkOf)
       break
     case 'git-merge-proposal':
+      // Pins both heads; advances nothing. The upstream owner accepts
+      // with a separate git-update referencing this proposal by ID.
       validatePinnedHead(fields.upstream)
       validatePinnedHead(fields.fork)
-      requireThat(fields.upstream.id !== fields.fork.id && isRef(fields.ref),
-        'Invalid Git merge proposal')
+      requireThat(isRef(fields.ref) && fields.upstream.id !== fields.fork.id &&
+        fields.upstream.update !== fields.fork.update, 'Invalid Git merge proposal')
       break
     case 'git-writers':
       validateRepoRef(fields.repo)

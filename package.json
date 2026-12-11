@@ -6,7 +6,7 @@
   },
   "scripts": {
     "test": "node test/shared-cache-case.mjs && node test/shared-pending-case.mjs && node --test test/storage-boundary.mjs test/relay-interop.mjs test/relay-rebuild.mjs test/image-gossip.mjs",
-    "test:cli": "sh cli/test/core-imports.sh && sh cli/test/store.sh && sh cli/test/media.sh && sh cli/test/apds-git.sh && sh cli/test/git-writer-policy.sh && sh cli/test/empty-repo.sh && sh cli/test/merge-proposal.sh"
+    "test:cli": "node cli/test/git-records.mjs && sh cli/test/core-imports.sh && sh cli/test/store.sh && sh cli/test/media.sh && sh cli/test/apds-git.sh && sh cli/test/git-writer-policy.sh && sh cli/test/empty-repo.sh && sh cli/test/merge-proposal.sh"
   },
   "dependencies": {
     "ws": "^8.23.1"
