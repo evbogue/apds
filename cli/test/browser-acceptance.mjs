@@ -13,10 +13,10 @@ import { pathToFileURL } from 'node:url'
 const [checkout, dir, gateway, repo, proposal, relay] = process.argv.slice(2)
 const appRoot = resolve(checkout)
 const { chromium } = await import(pathToFileURL(join(appRoot, 'shared/node_modules/playwright/index.mjs')))
-const { d, x } = createPrivateKey(readFileSync(join(dir, 'owner/identity.pem'))).export({ format: 'jwk' })
+const { d, x } = createPrivateKey(readFileSync(join(dir, 'fork-owner/identity.pem'))).export({ format: 'jwk' })
 const publicBytes = Buffer.from(x, 'base64url')
-const owner = publicBytes.toString('base64')
-const keypair = owner + Buffer.concat([Buffer.from(d, 'base64url'), publicBytes]).toString('base64')
+const writer = publicBytes.toString('base64')
+const keypair = writer + Buffer.concat([Buffer.from(d, 'base64url'), publicBytes]).toString('base64')
 const base = JSON.parse(readFileSync(join(dir, 'base')))
 const fork = JSON.parse(readFileSync(join(dir, 'fork-head')))
 const endpoint = '/api/git/' + repo + '/accept-proposal'
@@ -99,11 +99,11 @@ try {
   assert.deepEqual(submissions[0], submissions[1])
   assert.equal(receipts[0].id, submissions[0].id)
   assert.equal(receipts[1].id, submissions[0].id)
-  assert.equal(submissions[0].signature.slice(0, 44), owner)
+  assert.equal(submissions[0].signature.slice(0, 44), writer)
   const stale = await fetch(gateway + endpoint + '?proposal=' + encodeURIComponent(proposal))
   assert.equal(stale.status, 400)
   writeFileSync(join(dir, 'accepted'), JSON.stringify({ commit: fork.commit }))
-  console.log('PASS: actual ANProto App mobile browser signed owner acceptance via APDS; exact retry and stale proposal rejection')
+  console.log('PASS: actual ANProto App mobile browser signed delegated writer acceptance via APDS; exact retry and stale proposal rejection')
 } finally {
   await browser?.close()
   if (app.exitCode === null) { app.kill(); await once(app, 'exit') }

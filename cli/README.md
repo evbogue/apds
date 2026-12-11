@@ -596,14 +596,14 @@ proposal does not change either branch.
 
 On the upstream node, make sure the proposal and its signed dependencies
 are present in the local APDS, and prepare the source branch at the exact
-proposed fork commit. The upstream owner can then run:
+proposed fork commit. The owner or a writer authorized for the upstream ref can then run:
 
 ```sh
 apds publish --data /path/to/upstream-state --identity-data /path/to/owner \
   --source /path/to/upstream-checkout --branch main --accept-proposal="$proposal_id"
 ```
 
-The upstream owner must sign even when regular writes are delegated.
+The signing identity must be authorized by the current policy for the target ref.
 Acceptance fails if either pin is wrong, if the upstream head has moved,
 or if Git cannot fast-forward to the exact proposed commit. The resulting
 upstream update carries its own self-contained bundle and the proposal ID;
@@ -611,11 +611,11 @@ a fresh peer fetches the signed provenance and verifies it before serving
 the new tip. This does not change `--merge-update`, which reconciles
 competing updates inside one repository.
 
-For a browser owner, use the same-origin repository API
+For a browser writer, use the same-origin repository API
 `GET /api/git/<repo>/accept-proposal?proposal=<encoded signed ID>`.
 It returns the exact unsigned fields and expected owner after checking the
 current upstream selection and the complete fork bundle. The browser must
-sign those fields with that owner key (preserving the Git `previous` field)
+sign those fields with an authorized key (preserving the Git `previous` field)
 and POST the signed record to the same path, without the query. Do not
 gossip a speculative acceptance before the POST succeeds. The receiver
 rechecks the proposal, signature, policy, selected head and bundle; it

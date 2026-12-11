@@ -2,7 +2,7 @@ import { renderMarkdown, resolveRepoPath } from './markdown.mjs'
 import {
   commitDiff, commitFiles, compareCommits, compareDiff, compareFiles, listCommits, listRefs,
   listTree, mergeBase, readBlob, readCommit, repositoryName, resolveRefCommit, resolveRevision,
-  selectedRepositoryById, treeEntryType
+  publishedUpdate, selectedRepositoryById, treeEntryType
 } from './repository.mjs'
 import { readSyncStatus, requireThat } from './storage.mjs'
 
@@ -135,9 +135,11 @@ export async function serveGitRead(root, verified, pathname, query, response) {
         : `refs/${resolved.kind === 'branch' ? 'heads' : 'tags'}/${resolved.name}`
       return { ref: resolvedRef, commit: resolved.hash }
     }
-    let revision, base, target
+    let revision, base, target, pinned
     try {
-      revision = resolvePublished(request.rev)
+      const match = /^update:([A-Za-z0-9_-]{43})$/.exec(request.rev ?? '')
+      if (match) pinned = await publishedUpdate(root, selected, match[1])
+      revision = match ? pinned && resolvePublished(pinned.commit) : resolvePublished(request.rev)
       if (view === 'compare') {
         requireThat(request.base !== null && request.head !== null, 'Missing comparison revision')
         base = resolvePublished(request.base)
@@ -159,7 +161,7 @@ export async function serveGitRead(root, verified, pathname, query, response) {
     }
     const gitBase = `/git/${repoHash}`
     const { path, offset } = request
-    const body = { repository: { id: repoHash, recordId: repoId, owner: selected.owner,
+    const body = { pinnedUpdate: pinned?.id, repository: { id: repoHash, recordId: repoId, owner: selected.owner,
       name: selected.name, ref: selected.ref, updateId: selected.updateId, policyId: selected.policyId,
       policyEpoch: selected.policyEpoch ?? 0, writers: selected.writers ?? [] }, revision, path }
     if (view === 'refs') {
