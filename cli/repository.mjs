@@ -132,7 +132,7 @@ async function materialize(root, selection, directory) {
       ? await readSignedGitRecord(store, selection.repoId)
       : await readAuthorizedUpdate(read, selection.repoId, author, policy.base)
     requireThat(base.body.type === 'git-repo'
-      ? (base.body.defaultRef ?? 'refs/heads/master') === update.ref && !update.previous
+      ? (base.body.defaultRef ?? 'refs/heads/master') === update.ref
       : base.body.ref === update.ref, 'Writer policy base uses another ref')
     for (const { body } of history.values()) {
       for (const id of updateParents(body)) {

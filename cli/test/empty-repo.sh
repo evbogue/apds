@@ -115,7 +115,25 @@ node "$cli" clone --data "$scratch/exact-cache" "--repo=$repo_hash" --peer "$url
 test "$(git -C "$scratch/exact-clone" rev-parse HEAD)" = "$commit"
 test "$(git -C "$scratch/exact-clone" symbolic-ref -q HEAD || :)" = ""
 git -C "$scratch/exact-clone" fsck --full
+printf 'second delegated write\n' >>"$scratch/source/binary.txt"
+node -e "require('fs').writeFileSync(process.argv[1], Buffer.from([4, 3, 2, 1, 0]))" "$scratch/source/payload.bin"
+git -C "$scratch/source" add .
+git -C "$scratch/source" -c user.name=Writer -c user.email=writer@example.invalid commit -q -m Second
+second_commit=$(git -C "$scratch/source" rev-parse HEAD)
+node "$cli" push --data "$scratch/writer" --source "$scratch/source" "--repo=$repo_hash" \
+  --peer "$url" --branch main >"$scratch/second-push"
+second_update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$scratch/second-push")
+test "$second_update_id" != "$update_id"
+# Owner goes offline; a fresh reader recovers the second tip from the writer peer.
+kill "$server"
+wait "$server" 2>/dev/null || :
+server=
+node "$cli" clone --data "$scratch/fresh-cache" "--repo=$repo_hash" --peer "$writer_url" \
+  "$scratch/fresh-clone" >"$scratch/fresh-result"
+test "$(git -C "$scratch/fresh-clone" rev-parse HEAD)" = "$second_commit"
+cmp "$scratch/source/payload.bin" "$scratch/fresh-clone/payload.bin"
+git -C "$scratch/fresh-clone" fsck --full
 kill "$writer_server"
 wait "$writer_server" 2>/dev/null || :
 writer_server=
-printf 'PASS: an authorized delegated writer published the first commit to an empty repository.\n'
+printf 'PASS: delegated writer published two commits; fresh reader recovered the second tip with the owner offline.\n'
