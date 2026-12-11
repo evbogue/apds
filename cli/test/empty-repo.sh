@@ -77,7 +77,7 @@ node -e "require('fs').writeFileSync(process.argv[1], Buffer.from([0, 1, 2, 255]
 git -C "$scratch/source" add .
 git -C "$scratch/source" -c user.name=Writer -c user.email=writer@example.invalid commit -q -m Genesis
 commit=$(git -C "$scratch/source" rev-parse HEAD)
-node "$cli" push --data "$scratch/writer" --source "$scratch/source" --repo "$repo_hash" \
+node "$cli" push --data "$scratch/writer" --source "$scratch/source" "--repo=$repo_hash" \
   --peer "$url" --branch main >"$scratch/push"
 update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$scratch/push")
 ANBOT_APDS_ORIGIN=${ANBOT_APDS_ORIGIN:?} node --input-type=module - "$ANBOT_APDS_ORIGIN" "$update_id" "$(cat "$scratch/writer-key")" <<'JS'

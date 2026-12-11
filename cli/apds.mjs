@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { homedir } from 'node:os'
 import { pipeline } from 'node:stream/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -48,6 +49,8 @@ const help = `Usage:
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
   apds push    --data DIR --repo HASH [--source CHECKOUT] [--branch BRANCH] [--peer WS_URL ...]
   apds clone   --data DIR --repo HASH [directory] --peer WS_URL [--peer WS_URL ...] [--update HASH]
+  apds clone   HASH [directory] [--data DIR] [--peer WS_URL ...]
+  apds pull    [--data DIR] [--peer WS_URL ...]
   apds serve   --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID [--sync-interval SECONDS]
   apds discover --peer WS_URL [--peer WS_URL ...]
   apds discover --trystero-room ROOM
@@ -65,6 +68,8 @@ const help = `Usage:
   apds follows --data DIR
 
 The default listen address is 127.0.0.1:8787. The data directory's parent must exist.
+Hash clone and pull use ANBOT_GIT_PEERS (comma-separated WebSocket URLs) when
+no --peer is supplied. Set ANBOT_APDS_ORIGIN to your local APDS relay.
 With --sync-from, the server pulls from the peer on a loop, every 60 seconds
 unless --sync-interval says otherwise, and bootstraps from the peer when the
 data directory holds no selection yet.`
@@ -735,6 +740,22 @@ async function pullFromWebSocket(root, addresses, repo) {
     pullFromPeer(root, undefined, { transport: await peers.transport(repo), expectedRepo: repo }))
 }
 
+function configuredPeers(values) {
+  const peers = values.peer ?? process.env.ANBOT_GIT_PEERS?.split(',').map(value => value.trim()).filter(Boolean)
+  requireThat(peers?.length > 0 && peers.length <= 16, 'Configure one to sixteen APDS peers')
+  for (const address of peers) {
+    const url = new URL(address)
+    requireThat(['ws:', 'wss:'].includes(url.protocol) && !url.username && !url.password,
+      'Use WebSocket peer URLs without credentials')
+  }
+  return peers
+}
+
+function checkoutGit(directory, ...args) {
+  return execFileSync('git', [...gitOptions, '-C', directory, ...args],
+    { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim()
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2)
   if (!command || command === '--help' || args.includes('--help')) {
@@ -745,8 +766,12 @@ async function main() {
     await import('../serve-node.mjs')
     return
   }
-  requireThat(['init', 'publish', 'writers', 'serve', 'push', 'clone', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
+  requireThat(['init', 'publish', 'writers', 'serve', 'push', 'clone', 'pull', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
     'profile', 'media', 'discover'].includes(command), help)
+  // A URL-safe hash can start with a dash. Consume the leading positional
+  // hash before parseArgs so a valid ID is never interpreted as an option.
+  const hashClone = command === 'clone' && /^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9+/]{43}=)$/.test(args[0] ?? '')
+    ? peerRepoId(args.shift()) : null
   const options = {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
@@ -793,6 +818,7 @@ async function main() {
     options.directory = { type: 'string' }
     options.peer = { type: 'string', multiple: true }
   }
+  if (command === 'pull') options.peer = { type: 'string', multiple: true }
   if (command === 'post') {
     options.text = { type: 'string' }
     options.media = { type: 'string', multiple: true }
@@ -836,6 +862,32 @@ async function main() {
     return
   }
 
+  if (command === 'pull') {
+    const checkout = checkoutGit('.', 'rev-parse', '--show-toplevel')
+    const repo = peerRepoId(checkoutGit(checkout, 'config', '--local', '--get', 'anproto.repo'))
+    const ref = checkoutGit(checkout, 'config', '--local', '--get', 'anproto.ref')
+    const current = checkoutGit(checkout, 'symbolic-ref', '--quiet', 'HEAD')
+    requireThat(current === ref, 'Switch to the tracked branch before pulling')
+    requireThat(!checkoutGit(checkout, 'status', '--porcelain', '--untracked-files=no'),
+      'Commit or remove local changes before pulling')
+    const state = realpathSync(values.data ?? checkoutGit(checkout, 'config', '--local', '--get', 'anproto.data'))
+    requireThat((await createFsStore(state).getSelection())?.repoId === base64Encode(decodeHash(repo, 32, true)),
+      'The local APDS state belongs to a different repository')
+    await pullFromWebSocket(state, configuredPeers(values), repo)
+    const selected = await selectedRepositoryById(state, repo, new Map())
+    requireThat(selected.ref === ref && selected.commit, 'No verified commit for the tracked branch')
+    execFileSync('git', [...gitOptions, '-C', checkout, 'fetch', '--no-tags', '--', selected.bare, ref],
+      { env: gitEnv, stdio: 'inherit' })
+    execFileSync('git', [...gitOptions, '-C', checkout, 'merge', '--ff-only', selected.commit],
+      { env: gitEnv, stdio: 'inherit' })
+    console.log(JSON.stringify({ repo, update: selected.updateId, commit: checkoutGit(checkout, 'rev-parse', 'HEAD') }))
+    return
+  }
+  if (hashClone && !values.data) {
+    const parent = join(homedir(), '.local', 'state', 'apds-git')
+    mkdirSync(parent, { recursive: true, mode: 0o700 })
+    values.data = join(parent, hashClone)
+  }
   requireThat(values.data, '--data is required')
   const data = resolve(values.data)
   const parent = realpathSync(dirname(data))
@@ -853,26 +905,48 @@ async function main() {
     return
   }
   if (command === 'clone') {
-    requireThat(values.repo, '--repo hash is required')
-    const repoHash = peerRepoId(values.repo)
-    requireThat(values.peer?.length, 'At least one --peer is required')
-    initializeStore(root, dirname(root))
-    for (const peer of values.peer) {
-      const remote = parseNodeUrl(peer)
-      await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
-    }
+    requireThat(hashClone ? !values.repo && !values.update : values.repo, 'Specify either a positional hash or --repo')
     requireThat(positionals.length <= 1 && !(values.directory && positionals.length), 'Specify one clone destination')
-    const directory = resolve(values.directory ?? positionals[0] ?? values.repo)
+    const directory = resolve(values.directory ?? positionals[0] ?? hashClone ?? values.repo)
     requireThat(!existsSync(directory), `Destination already exists: ${directory}`)
+    initializeStore(root, dirname(root))
+    let repoHash, pinned = values.update
+    if (hashClone) {
+      await withGitPeers(configuredPeers(values), async peers => {
+        const { repo, releaseRevision } = await peers.identify(hashClone)
+        repoHash = repo
+        pinned = releaseRevision?.updateId
+        const selected = await createFsStore(root).getSelection()
+        requireThat(!selected || recordPath(selected.repoId) === repoHash, 'Use separate state for each repository')
+        if (pinned && selected) {
+          requireThat(selected.updateId === pinned, 'Use separate state for each pinned update')
+        } else {
+          await pullFromPeer(root, undefined, { transport: await peers.transport(repo), expectedRepo: repo, releaseRevision })
+        }
+      })
+    } else {
+      repoHash = peerRepoId(values.repo)
+      requireThat(values.peer?.length, 'At least one --peer is required')
+      for (const peer of values.peer) {
+        const remote = parseNodeUrl(peer)
+        await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
+      }
+    }
     const scratch = mkdtempSync(join(dirname(directory), '.apds-clone-'))
     try {
-      const materialized = values.update
-        ? await repositoryAtUpdate(root, repoHash, values.update, scratch)
+      const materialized = pinned
+        ? await repositoryAtUpdate(root, repoHash, pinned, scratch)
         : await selectedRepositoryById(root, repoHash, new Map())
       execFileSync('git', [...gitOptions, 'clone', '--no-hardlinks', '--', materialized.bare, directory],
         { env: gitEnv, stdio: 'inherit' })
-      if (values.update) execFileSync('git', [...gitOptions, '-C', directory, 'checkout', '--detach', materialized.commit],
+      if (pinned) execFileSync('git', [...gitOptions, '-C', directory, 'checkout', '--detach', materialized.commit],
         { env: gitEnv, stdio: 'inherit' })
+      if (hashClone) {
+        checkoutGit(directory, 'remote', 'remove', 'origin')
+        checkoutGit(directory, 'config', '--local', 'anproto.repo', repoHash)
+        checkoutGit(directory, 'config', '--local', 'anproto.ref', materialized.ref)
+        checkoutGit(directory, 'config', '--local', 'anproto.data', root)
+      }
       const commit = materialized.commit ?? null
       console.log(JSON.stringify({ repo: repoHash, update: materialized.updateId, commit: commit || null, directory }))
     } finally {

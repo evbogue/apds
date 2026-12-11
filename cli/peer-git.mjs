@@ -1,5 +1,41 @@
-import { recordAuthor, recordPath, requireThat, utf8Encode, verifyBlock } from './core.mjs'
+import { base64Encode, decodeHash, recordAuthor, recordPath, requireThat, utf8Encode, verifyBlock } from './core.mjs'
 import { verifyGitRecord } from './git-records.mjs'
+
+const maxBlockBytes = 1024 * 1024
+const maxRecordBytes = 128 * 1024
+
+async function readHttpGitRecord(peerUrl, hash) {
+  const id = base64Encode(decodeHash(hash, 32, true))
+  const url = new URL('/records/' + encodeURIComponent(id), peerUrl)
+  url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+  requireThat(response.ok && response.body, 'Git record unavailable')
+  const buffer = new Uint8Array(maxRecordBytes)
+  let length = 0
+  for await (const chunk of response.body) {
+    requireThat(length + chunk.length <= buffer.length, 'Git record exceeds size limit')
+    buffer.set(chunk, length)
+    length += chunk.length
+  }
+  const record = JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)))
+  requireThat(record.id === id, 'Unexpected Git record ID')
+  return { id, body: (await verifyGitRecord(record, recordAuthor(record))).body }
+}
+
+async function readHttpBlock(peerUrl, hash) {
+  const url = new URL('/andfs/blocks/' + hash, peerUrl)
+  url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
+  const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) })
+  requireThat(response.ok && response.body, 'HTTP block unavailable')
+  const buffer = new Uint8Array(maxBlockBytes)
+  let length = 0
+  for await (const chunk of response.body) {
+    requireThat(length + chunk.length <= buffer.length, 'HTTP block exceeds size limit')
+    buffer.set(chunk, length)
+    length += chunk.length
+  }
+  return buffer.subarray(0, length)
+}
 
 async function openPeer(address) {
   const url = new URL(address)
@@ -31,6 +67,7 @@ async function openPeer(address) {
   }
   try { await exchange('open', () => {}) } catch (error) { socket.close(); throw error }
   async function request(packet) {
+    requireThat(socket.readyState === WebSocket.OPEN, 'WebSocket peer disconnected')
     try {
       const result = await exchange('message', () => socket.send(JSON.stringify(packet)))
       if (result instanceof ArrayBuffer) return new Uint8Array(result)
@@ -45,7 +82,8 @@ async function openPeer(address) {
       throw error
     }
   }
-  return { request, close: () => socket.close() }
+  return { request, httpBlock: hash => readHttpBlock(url, hash),
+    gitRecord: hash => readHttpGitRecord(url, hash), close: () => socket.close() }
 }
 
 async function readPages(peer, request) {
@@ -86,8 +124,25 @@ export async function withGitPeers(addresses, operation) {
     const usable = peers.flatMap((peer, index) => results[index].status === 'fulfilled'
       ? [{ peer, records: results[index].value }] : [])
     requireThat(usable.length > 0, 'No WebSocket peer returned a repository inventory')
+    const discover = () => describeRepositories(usable.flatMap(item => item.records))
     return await operation({
-      discover: () => describeRepositories(usable.flatMap(item => item.records)),
+      discover,
+      async identify(hash) {
+        const repos = await discover()
+        const exact = repos.find(repo => repo.id === hash)
+        if (exact) return { repo: exact.id }
+        const found = await Promise.allSettled(peers.map(peer => peer.gitRecord(hash)))
+        for (const result of found) {
+          if (result.status !== 'fulfilled') continue
+          const { id, body } = result.value
+          if (body.type !== 'git-update') continue
+          const repo = repos.find(repo => repo.id === recordPath(body.repo.id))
+          if (repo) return { repo: repo.id, releaseRevision: {
+            publisher: repo.publisher, updateId: id, ref: body.ref, commit: body.commit,
+          } }
+        }
+        throw Error('No connected peer supplied that repository or signed update')
+      },
       async transport(repo) {
         const candidates = []
         for (const { peer, records } of usable) {
@@ -120,13 +175,20 @@ export async function withGitPeers(addresses, operation) {
             return utf8Encode(JSON.stringify({ records, nextSince: next < ordered.length ? String(next) : null }))
           },
           async block(hash) {
+            requireThat(/^[A-Za-z0-9_-]{43}$/.test(hash), 'Invalid AndFS block hash')
             for (const source of sources) {
               try {
                 const bytes = await source.request({ op: 'block', hash })
-                if (bytes instanceof Uint8Array && bytes.length <= 1024 * 1024 && await verifyBlock(bytes, hash)) return bytes
+                if (bytes instanceof Uint8Array && bytes.length <= maxBlockBytes && await verifyBlock(bytes, hash)) return bytes
               } catch { /* Try another connected peer. */ }
             }
-            throw Error('No connected peer supplied AndFS block ' + hash)
+            for (const source of sources) {
+              try {
+                const bytes = await source.httpBlock(hash)
+                if (await verifyBlock(bytes, hash)) return bytes
+              } catch { /* Try another peer's HTTP AndFS endpoint. */ }
+            }
+            throw Error('No connected peer supplied AndFS block ' + hash + ' over WebSocket or HTTP')
           }
         }
       }

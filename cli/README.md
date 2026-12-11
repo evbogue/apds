@@ -159,6 +159,9 @@ arguments to `serve` to bootstrap and refresh the replica on a timer.
 Use a separate selection directory per repository. A server can share one
 local APDS instance across them.
 
+For a receiving node without the full APDS checkout, see the
+[Git replica seed instructions](../bootstrap/README.md).
+
 ## Headless Trystero sync
 
 With Node 22 or newer, install the optional transport from the lockfile with
@@ -565,3 +568,21 @@ origin. When enabling pushes, set ANBot's `--push-origin` to the public
 Wiredove origin. Existing service configurations may still pass `--headless`.
 
 [Wiredove migration work order](https://github.com/evbogue/wiredove/blob/work/workspace-git-browser/docs/workspace/MIGRATION_WORK_ORDER.md)
+### Clone and pull by signed hash
+
+Point `ANBOT_APDS_ORIGIN` at a local APDS relay. Set `ANBOT_GIT_PEERS` to
+comma-separated WebSocket relay URLs or pass repeatable `--peer` flags.
+`apds clone <repository-hash> [directory]` recovers the selected branch;
+the same command with a signed update hash checks out that exact revision
+detached, even after the branch advances. Each checkout records its repository
+and ref in local Git config. A branch checkout supports `apds pull`, which
+mirrors the verified ref into the checkout without rewriting local history.
+
+By default, hash clones keep reader state under
+`~/.local/state/apds-git/<hash>`; use `--data` for a dedicated location.
+An interrupted pull retains verified records and chunks in local APDS.
+Retry with the same data directory and a peer that has the missing bytes.
+The last failure in `sync-status.json` can identify a missing signed record,
+manifest, or chunk; a served ref stays on the last verified revision until
+its successor has been verified. Git's normal clone/fetch remains available
+from a serving peer.

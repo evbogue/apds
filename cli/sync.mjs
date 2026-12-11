@@ -120,7 +120,7 @@ function isGitUpdate(body, repoId) {
 
 export async function pull(store, baseUrl, options = {}) {
   const base = baseUrl?.replace(/\/+$/, '')
-  const { transport, expectedRepo } = options
+  const { transport, expectedRepo, releaseRevision } = options
   const readPoll = transport ? async cursor => {
     const bytes = await transport.poll(cursor)
     requireThat(bytes instanceof Uint8Array && bytes.byteLength <= maxPollBytes, 'Invalid poll response')
@@ -176,14 +176,24 @@ export async function pull(store, baseUrl, options = {}) {
     }
   }
 
+  async function requestBlock(hash, kind) {
+    try {
+      const bytes = await readBlock(hash)
+      requireThat(await verifyBlock(bytes, hash), 'Corrupt AndFS block')
+      return bytes
+    } catch (error) {
+      error.missing = { id: hash, kind }
+      throw error
+    }
+  }
+
   async function ensureBundle(update) {
     const bundleId = update.body.bundle.id
     let fetched = 0
     let manifestBytes = await store.getBlock(bundleId, maxManifest)
     if (manifestBytes === undefined) {
-      manifestBytes = await readBlock(bundleId)
+      manifestBytes = await requestBlock(bundleId, 'manifest')
       requireThat(manifestBytes.length <= maxManifest, 'Block exceeds size limit')
-      requireThat(await verifyBlock(manifestBytes, bundleId), 'Corrupt AndFS block')
       await store.putBlock(bundleId, manifestBytes)
       fetched++
     } else {
@@ -195,9 +205,8 @@ export async function pull(store, baseUrl, options = {}) {
       const expected = Math.min(chunkSize, remaining)
       let chunk = await store.getBlock(hash, expected)
       if (chunk === undefined) {
-        chunk = await readBlock(hash)
+        chunk = await requestBlock(hash, 'chunk')
         requireThat(chunk.length === expected, 'Unexpected AndFS chunk length')
-        requireThat(await verifyBlock(chunk, hash), 'Corrupt AndFS block')
         await store.putBlock(hash, chunk)
         fetched++
       } else {
@@ -254,6 +263,10 @@ export async function pull(store, baseUrl, options = {}) {
 
   requireThat(expectedRepo === undefined || recordPath(repoId) === expectedRepo,
     'Remote serves a different repository than requested')
+  if (releaseRevision) {
+    requireThat(transport && !previous, 'Release recovery requires a fresh peer-backed selection')
+    requireThat(publisher === releaseRevision.publisher, 'Repository publisher differs from release')
+  }
   const received = new Map(verified.filter(entry => entry.body).map(entry => [entry.record.id, entry]))
   const read = async id => {
     const entry = received.get(id)
@@ -471,6 +484,7 @@ export async function pull(store, baseUrl, options = {}) {
     updates.push({ ...entry, timestamp: envelopeTimestamp(entry.record.signature) })
   }
   if (!updates.length && !previous) {
+    requireThat(!releaseRevision, 'Signed update differs from release or is missing')
     requireThat(isGitRepo(repoBody) && (repoBody.defaultRef ?? ref) === ref,
       'Invalid empty repository genesis')
     const selection = { repoId, ref, updateId: null, policyId }
@@ -489,30 +503,41 @@ export async function pull(store, baseUrl, options = {}) {
   }
   requireThat(updates.length > 0, 'Remote has no updates')
   const byId = new Map(updates.map(update => [update.record.id, update]))
-  const referenced = new Set()
-  for (const update of updates) {
-    const prev = update.body.previous ?? null
-    if (prev !== null) referenced.add(prev)
-  }
-  let tips = updates.filter(update => !referenced.has(update.record.id))
-  if (policy) {
-    const eligible = updates.filter(update => update.body.policy === policyId)
-    const epoch = eligible.length
-      ? await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
-      : new Map()
-    const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
-    tips = eligible.filter(update => !parents.has(update.record.id))
-    requireThat(new Set(tips.map(update => update.body.commit)).size <= 1,
-      'Conflicting writer updates: ' + tips.map(update => update.record.id).join(', '))
-    if (!tips.length) {
-      const fallback = localCurrent ?? await read(policy.base)
-      tips = [{ ...fallback, timestamp: envelopeTimestamp(fallback.record.signature) }]
+  let head
+  if (releaseRevision) {
+    head = byId.get(releaseRevision.updateId)
+    requireThat(head?.body.ref === releaseRevision.ref && head.body.commit === releaseRevision.commit,
+      'Signed update differs from release or is missing')
+    const pinnedPolicy = policies.get(head.body.policy)
+    if (pinnedPolicy) {
+      await walkWriterEpoch(read, repoId, publisher, head.body.policy, pinnedPolicy, [head.record.id])
     }
+  } else {
+    const referenced = new Set()
+    for (const update of updates) {
+      const prev = update.body.previous ?? null
+      if (prev !== null) referenced.add(prev)
+    }
+    let tips = updates.filter(update => !referenced.has(update.record.id))
+    if (policy) {
+      const eligible = updates.filter(update => update.body.policy === policyId)
+      const epoch = eligible.length
+        ? await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
+        : new Map()
+      const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
+      tips = eligible.filter(update => !parents.has(update.record.id))
+      requireThat(new Set(tips.map(update => update.body.commit)).size <= 1,
+        'Conflicting writer updates: ' + tips.map(update => update.record.id).join(', '))
+      if (!tips.length) {
+        const fallback = localCurrent ?? await read(policy.base)
+        tips = [{ ...fallback, timestamp: envelopeTimestamp(fallback.record.signature) }]
+      }
+    }
+    requireThat(tips.length > 0, 'Update chain has no tip')
+    tips.sort((a, b) => (a.timestamp - b.timestamp) ||
+      (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
+    head = tips.at(-1)
   }
-  requireThat(tips.length > 0, 'Update chain has no tip')
-  tips.sort((a, b) => (a.timestamp - b.timestamp) ||
-    (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
-  const head = tips.at(-1)
 
   // Failures past the tip carry the incomplete update (and bundle, when a
   // bundle fetch fails) on the error, so the sync status can name what is
@@ -533,7 +558,11 @@ export async function pull(store, baseUrl, options = {}) {
         const entry = byId.get(parent)
         if (entry) pending.push(entry)
         else if (policy) pending.push(await read(parent))
-        else requireThat((await store.getRecord(parent)) !== undefined, 'Update chain is incomplete')
+        else if ((await store.getRecord(parent)) === undefined) {
+          throw Object.assign(Error('Update chain is incomplete: ' + parent), {
+            missing: { kind: 'record', id: parent },
+          })
+        }
       }
     }
 
@@ -556,6 +585,8 @@ export async function pull(store, baseUrl, options = {}) {
         if (error && typeof error === 'object') {
           error.updateId ??= update.record.id
           error.bundleId ??= update.body.bundle.id
+          error.pendingRevision = { repoId, ref: head.body.ref, commit: head.body.commit,
+            selectedUpdateId: previous?.updateId ?? null }
         }
         throw error
       }
@@ -566,7 +597,11 @@ export async function pull(store, baseUrl, options = {}) {
     await store.putSelection({ repoId, ref: head.body.ref, updateId: head.record.id, policyId }, expectedSelection)
     return { repoId, ref: head.body.ref, updateId: head.record.id, stored, fetched, posts, gaps, limitsHit, nextSince, cursorReplay }
   } catch (error) {
-    if (error && typeof error === 'object') error.updateId ??= head.record.id
+    if (error && typeof error === 'object') {
+      error.updateId ??= head.record.id
+      if (error.missing) error.pendingRevision ??= { repoId, ref: head.body.ref, commit: head.body.commit,
+        selectedUpdateId: previous?.updateId ?? null }
+    }
     throw error
   }
 }
