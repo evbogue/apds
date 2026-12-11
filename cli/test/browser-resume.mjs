@@ -82,7 +82,7 @@ try {
   await (await download).saveAs(bundle)
   assert.ok(chunks.slice(1).every(hash => fromC.has(hash)))
   const clone = join(dir,'resumed-checkout')
-  execFileSync('git',['clone','-q',bundle,clone])
+  execFileSync('git',['clone','-q','--branch','main',bundle,clone])
   assert.equal(execFileSync('git',['-C',clone,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),view.revision.commit)
   assert.deepEqual(readFileSync(join(clone,'payload.bin')),readFileSync(join(dir,'fork-source/payload.bin')))
   execFileSync('git',['-C',clone,'fsck','--full'])
