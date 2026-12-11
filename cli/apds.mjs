@@ -43,7 +43,7 @@ import { serveGitRead } from './git-read-http.mjs'
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
-  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ...] [--identity-data DIR] [--host HOST] [--port PORT]
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--host HOST] [--port PORT]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
   apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
@@ -477,7 +477,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
         const record = parseJson(Buffer.concat(chunks, size))
         const author = recordAuthor(record)
         const { body } = await verifyGitRecord(record, author)
-        requireThat(['git-repo', 'git-writers'].includes(body.type), 'Only repository and writer records are accepted here')
+        requireThat(['git-repo', 'git-writers', 'git-merge-proposal'].includes(body.type), 'Only repository, writer and proposal records are accepted here')
         if (body.type === 'git-writers') {
           const store = createFsStore(root)
           const bytes = await store.getRecord(body.repo.id)
@@ -532,6 +532,19 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       return
     }
     if (request.method === 'GET') {
+      const gitRecord = /^\/git\/records\/([A-Za-z0-9_-]{43})$/.exec(pathname)
+      if (gitRecord && !query) {
+        const id = Buffer.from(gitRecord[1], 'base64url').toString('base64')
+        try {
+          const bytes = await createFsStore(root).getRecord(id)
+          requireThat(bytes && bytes.length <= 128 * 1024, 'Git record unavailable')
+          const record = parseJson(bytes)
+          requireThat(record.id === id && recordPath(id) === gitRecord[1], 'Git record ID mismatch')
+          await verifyGitRecord(record, recordAuthor(record))
+          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(bytes)
+        } catch { response.writeHead(404).end('Git record unavailable\n') }
+        return
+      }
       if (pathname.startsWith('/api/git/')) {
         await serveGitRead(root, verified, pathname, query, response)
         return
@@ -787,7 +800,7 @@ async function main() {
   if (command === 'publish') {
     Object.assign(options, {
       source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
-      'merge-update': { type: 'string', multiple: true }
+      'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' }
     })
   }
   if (['sync', 'serve', 'discover'].includes(command)) {
@@ -1286,7 +1299,7 @@ async function main() {
   initializeStore(root, dirname(root))
   const identity = await gitIdentity(true)
   const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
-    undefined, undefined, values['merge-update'])
+    undefined, undefined, values['merge-update'], values['accept-proposal'])
   console.log(JSON.stringify({ ...result, cloneUrl: baseUrl + clonePath(result.repoId) }))
 }
 

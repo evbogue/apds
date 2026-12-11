@@ -69,6 +69,7 @@ export async function readAuthorizedUpdate(read, repoId, owner, id) {
   const item = await read(id)
   const { body, author } = item
   requireThat(body.type === 'git-update' && body.repo.id === repoId, 'Invalid Git update')
+  requireThat(!body.proposal || author === owner, 'Only the upstream owner can accept a merge proposal')
   const policies = await readWriterPolicies(read, repoId, owner, body.policy)
   const policy = policies.get(body.policy)
   requireThat((!policy || policy.ref === body.ref) &&
@@ -101,4 +102,59 @@ export async function walkWriterEpoch(read, repoId, owner, policyId, policy, hea
   }
   requireThat(reachedBase, 'Git update does not extend its writer policy base')
   return entries
+}
+
+// A proposal pins two heads, but does not join the upstream writer epoch.
+// Only a separately signed upstream update may accept it.
+export async function verifyMergeProposal(read, repoId, owner, update, signer) {
+  if (!update.proposal) return null
+  requireThat(signer === owner, 'Only the upstream owner can accept a merge proposal')
+  const { body: proposal } = await read(update.proposal)
+  requireThat(proposal.type === 'git-merge-proposal' && proposal.upstream.id === repoId &&
+    proposal.upstream.update === update.previous && proposal.ref === update.ref &&
+    proposal.fork.commit === update.commit, 'Merge proposal does not match the accepted heads')
+  const upstream = await readAuthorizedUpdate(read, repoId, owner, proposal.upstream.update)
+  requireThat(upstream.body.ref === update.ref && upstream.body.commit === proposal.upstream.commit,
+    'Merge proposal pins the wrong upstream revision')
+  const fork = await read(proposal.fork.id)
+  const anchor = fork.body.forkOf
+  requireThat(fork.body.type === 'git-repo' && anchor?.id === repoId,
+    'Merge proposal source is not a fork of this repository')
+  const base = await readAuthorizedUpdate(read, repoId, owner, anchor.update)
+  requireThat(base.body.ref === update.ref && base.body.commit === anchor.commit,
+    'Fork pins the wrong upstream revision')
+  const tip = await readAuthorizedUpdate(read, proposal.fork.id, fork.author, proposal.fork.update)
+  requireThat(tip.body.commit === proposal.fork.commit &&
+    tip.body.ref === (fork.body.defaultRef ?? 'refs/heads/master'),
+    'Merge proposal pins the wrong fork revision')
+  // Follow the signed fork history too, rather than accepting a tip signed
+  // by a writer whose policy does not actually connect to its base.
+  const seen = new Set()
+  const stack = [tip]
+  const edges = []
+  const checkedEpochUpdates = new Set()
+  while (stack.length) {
+    const child = stack.pop()
+    if (seen.has(child.record.id)) continue
+    requireThat(seen.size < 32768, 'Fork update history exceeds limit')
+    seen.add(child.record.id)
+    const body = child.body
+    requireThat(body.ref === tip.body.ref, 'Fork update history changes refs')
+    if (body.policy && !checkedEpochUpdates.has(child.record.id)) {
+      const policies = await readWriterPolicies(read, proposal.fork.id, fork.author, body.policy)
+      const policy = policies.get(body.policy)
+      const epoch = await walkWriterEpoch(read, proposal.fork.id, fork.author, body.policy, policy, [child.record.id])
+      // Every epoch head, including multiple branches, must connect to its
+      // own base; the outer signed-parent traversal checks the rest.
+      requireThat(epoch.has(child.record.id), 'Fork update does not extend its writer policy base')
+      for (const id of epoch.keys()) checkedEpochUpdates.add(id)
+    }
+    if (!updateParents(body).length) edges.push([anchor.commit, body.commit])
+    for (const id of updateParents(body)) {
+      const parent = await readAuthorizedUpdate(read, proposal.fork.id, fork.author, id)
+      edges.push([parent.body.commit, body.commit])
+      stack.push(parent)
+    }
+  }
+  return { anchor: anchor.commit, upstream: upstream.body.commit, forkEdges: edges }
 }

@@ -6,7 +6,7 @@
 import { decodeHash, requireThat } from './core.mjs'
 import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
 
-export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push']
+export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push', 'git-merge-proposal']
 
 export function isGitRecordType(type) {
   return gitRecordTypes.includes(type)
@@ -52,6 +52,11 @@ function validateRepoRef(repo) {
     'Invalid repository reference')
 }
 
+function validatePinnedHead(head) {
+  validateRepoRef(head)
+  requireThat(isHash(head.update) && isCommit(head.commit), 'Invalid pinned Git head')
+}
+
 function validateBundle(bundle) {
   requireThat(bundle && typeof bundle === 'object' && bundle.format === 'andfs-v1' && isBundleId(bundle.id),
     'Invalid bundle reference')
@@ -63,6 +68,13 @@ function validateFields(fields) {
     case 'git-repo':
       requireThat(typeof fields.name === 'string' &&
         (fields.defaultRef === undefined || isRef(fields.defaultRef)), 'Invalid repository record')
+      if (fields.forkOf !== undefined) validatePinnedHead(fields.forkOf)
+      break
+    case 'git-merge-proposal':
+      validatePinnedHead(fields.upstream)
+      validatePinnedHead(fields.fork)
+      requireThat(fields.upstream.id !== fields.fork.id && isRef(fields.ref),
+        'Invalid Git merge proposal')
       break
     case 'git-writers':
       validateRepoRef(fields.repo)
@@ -84,6 +96,8 @@ function validateFields(fields) {
         fields.mergeParents.length > 0 && fields.mergeParents.length <= 8 && fields.mergeParents.every(isHash) &&
         new Set([fields.previous, ...fields.mergeParents]).size === fields.mergeParents.length + 1),
         'Invalid Git merge parents')
+      requireThat(fields.proposal === undefined || (isHash(fields.proposal) &&
+        isHash(fields.previous) && fields.mergeParents === undefined), 'Invalid accepted Git proposal')
       requireThat(fields.previous === undefined || fields.previous === null || isHash(fields.previous),
         'Invalid previous record')
       requireThat(fields.pushId === undefined || fields.pushId === null || isHash(fields.pushId),

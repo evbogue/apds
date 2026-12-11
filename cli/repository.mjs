@@ -5,7 +5,7 @@ import {
   createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
-import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { base64Encode, decodeHash, recordAuthor } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
@@ -51,6 +51,14 @@ function gitOrNull(cwd, ...args) {
 function verifyFastForward(repository, previous, commit) {
   requireThat(gitOrNull(repository, 'merge-base', '--is-ancestor', previous, commit) !== null,
     'Git update must fast-forward the selected commit')
+}
+
+async function verifyAcceptedProposal(read, repoId, owner, update, signer, gitRepo) {
+  const verified = await verifyMergeProposal(read, repoId, owner, update, signer)
+  if (!verified) return
+  verifyFastForward(gitRepo, verified.anchor, verified.upstream)
+  verifyFastForward(gitRepo, verified.upstream, update.commit)
+  for (const [parent, child] of verified.forkEdges) verifyFastForward(gitRepo, parent, child)
 }
 
 function initBare(directory, repository) {
@@ -113,6 +121,7 @@ async function materialize(root, selection, directory) {
     const child = pendingUpdates.pop()
     const childBody = child.body
     requireThat(childBody.ref === update.ref, 'Update history changes refs')
+    await verifyAcceptedProposal(read, selection.repoId, author, childBody, child.author, bare)
     for (const parentId of updateParents(childBody)) {
       let parent = verifiedUpdates.get(parentId)
       if (!parent) {
@@ -149,7 +158,7 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = []) {
+export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
@@ -160,6 +169,8 @@ export async function publish(root, identity, source, branch, name, expectedUpda
   requireThat(!previous || previous.ref === ref, `This node publishes ${previous?.ref}`)
 
   requireThat(!mergeParents.length || previous?.policyId, 'Merge updates require a writer policy')
+  requireThat(!proposal || (previous?.updateId && !mergeParents.length),
+    'Accept a proposal on an existing upstream head without --merge-update')
   const work = mkdtempSync(join(root, '.publish-'))
   try {
     // Bundle from a private ref so the source branch can move once resolved.
@@ -183,6 +194,8 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       requireThat(!policy || selected.policy === policyId || previous.updateId === policy.base,
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
+      await verifyAcceptedProposal(read, previous.repoId, owner,
+        { proposal, previous: previous.updateId, ref, commit }, identity.author, snapshot)
     } else if (previous) {
       const owner = await validateRepository(root, previous.repoId)
       const repository = await readGitRecord(root, owner, previous.repoId)
@@ -212,7 +225,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
       previous: previous?.updateId ?? null, policy: previous?.policyId,
-      mergeParents: mergeParents.length ? mergeParents : undefined, pushId
+      mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
     })
     const selection = { repoId, ref, updateId, policyId: previous?.policyId }
     await materialize(root, selection, work)

@@ -39,7 +39,7 @@ import {
   requireThat, utf8Decode, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
-import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { findGaps } from './chain.mjs'
 
@@ -281,6 +281,7 @@ export async function pull(store, baseUrl, options = {}) {
     read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
   const policy = policies.get(policyId)
   const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId) &&
+    (!body.proposal || recordAuthor(record) === publisher) &&
     (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
     writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
 
@@ -306,6 +307,45 @@ export async function pull(store, baseUrl, options = {}) {
     if (previous?.updateId) heldBefore.add(previous.updateId)
   }
   let stored = 0
+  const proposalDependencies = new Map()
+  async function readProposalDependency(id) {
+    if (proposalDependencies.has(id)) return proposalDependencies.get(id)
+    requireThat(proposalDependencies.size < 32768, 'Merge proposal dependency limit exceeded')
+    let entry
+    try { entry = await read(id) }
+    catch (error) {
+      if (!error.missing) throw error
+      let record
+      if (transport?.record) record = await transport.record(id)
+      else if (!transport) {
+        const response = await fetch(base + '/git/records/' + recordPath(id), {
+          redirect: 'error', signal: AbortSignal.timeout(requestTimeout)
+        })
+        if (response.ok) {
+          const reader = response.body.getReader()
+          let length = 0
+          const chunks = []
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              length += value.length
+              requireThat(length <= 128 * 1024, 'Git record exceeds size limit')
+              chunks.push(value)
+            }
+          } finally { await reader.cancel() }
+          record = parseJson(utf8Decode(concat(...chunks)))
+        } else await response.body?.cancel()
+      }
+      if (!record) throw error
+      requireThat(record.id === id, 'Unexpected Git record ID')
+      const author = recordAuthor(record)
+      entry = { record, author, body: (await verifyGitRecord(record, author)).body }
+    }
+    if (await store.putRecord(id, utf8Encode(JSON.stringify(entry.record)))) stored++
+    proposalDependencies.set(id, entry)
+    return entry
+  }
   for (const { record } of held) {
     if (await store.putRecord(record.id, utf8Encode(JSON.stringify(record)))) stored++
   }
@@ -579,6 +619,7 @@ export async function pull(store, baseUrl, options = {}) {
     }
     const targets = segment.includes(head) ? segment : [head, ...segment]
     for (const update of targets) {
+      await verifyMergeProposal(readProposalDependency, repoId, publisher, update.body, recordAuthor(update.record))
       try {
         fetched += await ensureBundle(update)
       } catch (error) {
