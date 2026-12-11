@@ -610,3 +610,15 @@ upstream update carries its own self-contained bundle and the proposal ID;
 a fresh peer fetches the signed provenance and verifies it before serving
 the new tip. This does not change `--merge-update`, which reconciles
 competing updates inside one repository.
+
+For a browser owner, use the same-origin repository API
+`GET /api/git/<repo>/accept-proposal?proposal=<encoded signed ID>`.
+It returns the exact unsigned fields and expected owner after checking the
+current upstream selection and the complete fork bundle. The browser must
+sign those fields with that owner key (preserving the Git `previous` field)
+and POST the signed record to the same path, without the query. Do not
+gossip a speculative acceptance before the POST succeeds. The receiver
+rechecks the proposal, signature, policy, selected head and bundle; it
+accepts an exact retry and refuses stale candidates. This endpoint reuses
+a same-ref fork bundle; different-ref proposals still need a new bundle
+via the CLI. The browser UI is a separate integration.

@@ -8,7 +8,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { parseArgs } from 'node:util'
 import {
   authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
-  createEmptyRepository, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
+  createEmptyRepository, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
 } from './repository.mjs'
 import {
   createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
@@ -463,6 +463,43 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
     if (request.method === 'POST' && pathname === '/posts' && !query) {
       const stored = await receivePost(root, request, response, undefined, media.requireStaged)
       if (stored) live?.broadcast(stored.signature, stored.content)
+      return
+    }
+    const acceptanceRoute = /^\/api\/git\/([A-Za-z0-9_-]{43})\/accept-proposal$/.exec(pathname)
+    if (acceptanceRoute && ['GET', 'POST'].includes(request.method)) {
+      const reply = (status, body) => response.writeHead(status, {
+        'Content-Type': 'application/json', 'Cache-Control': 'no-store'
+      }).end(JSON.stringify(body))
+      if (request.method === 'POST' && receiving) {
+        reply(409, { error: 'Another repository update is being received. Retry.' })
+        return
+      }
+      if (request.method === 'POST') receiving = true
+      try {
+        if (request.method === 'GET') {
+          const params = new URLSearchParams(query)
+          requireThat([...params.keys()].length === 1 && params.has('proposal'), 'Specify one proposal ID')
+          const proposalId = base64Encode(decodeHash(params.get('proposal'), 32))
+          reply(200, await prepareMergeAcceptance(root, acceptanceRoute[1], proposalId, verified))
+        } else {
+          requireThat(!query, 'Unexpected acceptance parameters')
+          const chunks = []
+          let size = 0
+          for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+            size += chunk.length
+            requireThat(size <= 128 * 1024, 'Git record exceeds size limit')
+            chunks.push(chunk)
+          }
+          const record = parseJson(Buffer.concat(chunks, size))
+          const result = await submitMergeAcceptance(root, acceptanceRoute[1], record, verified)
+          reply(201, result)
+          live?.broadcast(record.signature, record.content)
+        }
+      } catch (error) {
+        reply(400, { error: error.message })
+      } finally {
+        if (request.method === 'POST') receiving = false
+      }
       return
     }
     if (request.method === 'POST' && pathname === '/git/records' && !query) {
