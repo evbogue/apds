@@ -6,7 +6,7 @@
 import { decodeHash, requireThat } from './core.mjs'
 import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
 
-export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push']
+export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push', 'git-merge-proposal']
 
 export function isGitRecordType(type) {
   return gitRecordTypes.includes(type)
@@ -52,6 +52,14 @@ function validateRepoRef(repo) {
     'Invalid repository reference')
 }
 
+// A pinned head: repo + exact signed update + commit. Fork anchors and
+// merge proposals pin heads this way; neither moves any ref by itself.
+function validatePinnedHead(head) {
+  requireThat(head && typeof head === 'object' && head.format === 'anproto' &&
+    isHash(head.id) && isHash(head.update) && isCommit(head.commit),
+  'Invalid pinned repository head')
+}
+
 function validateBundle(bundle) {
   requireThat(bundle && typeof bundle === 'object' && bundle.format === 'andfs-v1' && isBundleId(bundle.id),
     'Invalid bundle reference')
@@ -63,6 +71,16 @@ function validateFields(fields) {
     case 'git-repo':
       requireThat(typeof fields.name === 'string' &&
         (fields.defaultRef === undefined || isRef(fields.defaultRef)), 'Invalid repository record')
+      if (fields.forkOf !== undefined) validatePinnedHead(fields.forkOf)
+      break
+    case 'git-merge-proposal':
+      // Pins both heads; advances nothing. Only an upstream-authorized
+      // signer accepts, by publishing a git-update naming the fork head
+      // in mergeParents.
+      validatePinnedHead(fields.upstream)
+      validatePinnedHead(fields.fork)
+      requireThat(isRef(fields.ref) && fields.upstream.id !== fields.fork.id &&
+        fields.upstream.update !== fields.fork.update, 'Invalid Git merge proposal')
       break
     case 'git-writers':
       validateRepoRef(fields.repo)

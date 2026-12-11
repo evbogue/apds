@@ -3,7 +3,9 @@ import { verifyGitRecord } from './git-records.mjs'
 
 export async function readSignedGitRecord(store, id) {
   const bytes = await store.getRecord(id)
-  requireThat(bytes, 'Missing Git record: ' + id)
+  if (!bytes) throw Object.assign(Error('Missing Git record: ' + id), {
+    missing: { kind: 'record', id },
+  })
   const record = parseJson(bytes)
   requireThat(record.id === id, 'Git record ID mismatch')
   const author = recordAuthor(record)

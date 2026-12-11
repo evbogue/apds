@@ -94,7 +94,7 @@ export function createFsStore(root) {
     getBlock: (hash, maxSize) => apdsStore().getBlock(hash, maxSize),
     putBlock: (hash, bytes) => apdsStore().putBlock(hash, bytes),
     async getPost(id) {
-      const bytes = await apdsStore().getPublicRecord(id)
+      const bytes = await apdsStore().getRecord(id)
       if (!bytes || isGitRecordType(await peekRecordType(parseJson(bytes).content))) return undefined
       return bytes
     },
@@ -201,7 +201,8 @@ export function recordSyncAttempt(root, outcome) {
       at: now,
       error: String(outcome.error?.message ?? outcome.error ?? 'Sync failed'),
       updateId: outcome.updateId ?? null,
-      bundleId: outcome.bundleId ?? null
+      bundleId: outcome.bundleId ?? null,
+      pendingRevision: outcome.pendingRevision, missing: outcome.missing
     }
   }
   persist(root, 'sync-status.json', JSON.stringify(status), true)
