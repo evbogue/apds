@@ -586,3 +586,27 @@ The last failure in `sync-status.json` can identify a missing signed record,
 manifest, or chunk; a served ref stays on the last verified revision until
 its successor has been verified. Git's normal clone/fetch remains available
 from a serving peer.
+
+### Accept a pinned fork proposal
+
+The browser can publish a signed `git-repo` with `forkOf` pointing at an
+exact upstream repository, update and commit. A `git-merge-proposal` pins
+both the current upstream head and the proposed fork head; publishing the
+proposal does not change either branch.
+
+On the upstream node, make sure the proposal and its signed dependencies
+are present in the local APDS, and prepare the source branch at the exact
+proposed fork commit. The upstream owner can then run:
+
+```sh
+apds publish --data /path/to/upstream-state --identity-data /path/to/owner \
+  --source /path/to/upstream-checkout --branch main --accept-proposal="$proposal_id"
+```
+
+The upstream owner must sign even when regular writes are delegated.
+Acceptance fails if either pin is wrong, if the upstream head has moved,
+or if Git cannot fast-forward to the exact proposed commit. The resulting
+upstream update carries its own self-contained bundle and the proposal ID;
+a fresh peer fetches the signed provenance and verifies it before serving
+the new tip. This does not change `--merge-update`, which reconciles
+competing updates inside one repository.

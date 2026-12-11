@@ -19,7 +19,7 @@ async function readHttpGitRecord(peerUrl, hash) {
   }
   const record = JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)))
   requireThat(record.id === id, 'Unexpected Git record ID')
-  return { id, body: (await verifyGitRecord(record, recordAuthor(record))).body }
+  return { id, record, body: (await verifyGitRecord(record, recordAuthor(record))).body }
 }
 
 async function readHttpBlock(peerUrl, hash) {
@@ -173,6 +173,12 @@ export async function withGitPeers(addresses, operation) {
             const records = ordered.slice(offset, offset + 32)
             const next = offset + records.length
             return utf8Encode(JSON.stringify({ records, nextSince: next < ordered.length ? String(next) : null }))
+          },
+          async record(id) {
+            for (const source of sources) {
+              try { return (await source.gitRecord(recordPath(id))).record }
+              catch { /* Try another configured peer. */ }
+            }
           },
           async block(hash) {
             requireThat(/^[A-Za-z0-9_-]{43}$/.test(hash), 'Invalid AndFS block hash')

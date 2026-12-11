@@ -74,9 +74,8 @@ function validateFields(fields) {
       if (fields.forkOf !== undefined) validatePinnedHead(fields.forkOf)
       break
     case 'git-merge-proposal':
-      // Pins both heads; advances nothing. Only an upstream-authorized
-      // signer accepts, by publishing a git-update naming the fork head
-      // in mergeParents.
+      // Pins both heads; advances nothing. The upstream owner accepts
+      // with a separate git-update referencing this proposal by ID.
       validatePinnedHead(fields.upstream)
       validatePinnedHead(fields.fork)
       requireThat(isRef(fields.ref) && fields.upstream.id !== fields.fork.id &&
@@ -102,6 +101,8 @@ function validateFields(fields) {
         fields.mergeParents.length > 0 && fields.mergeParents.length <= 8 && fields.mergeParents.every(isHash) &&
         new Set([fields.previous, ...fields.mergeParents]).size === fields.mergeParents.length + 1),
         'Invalid Git merge parents')
+      requireThat(fields.proposal === undefined || (isHash(fields.proposal) &&
+        isHash(fields.previous) && fields.mergeParents === undefined), 'Invalid accepted Git proposal')
       requireThat(fields.previous === undefined || fields.previous === null || isHash(fields.previous),
         'Invalid previous record')
       requireThat(fields.pushId === undefined || fields.pushId === null || isHash(fields.pushId),
