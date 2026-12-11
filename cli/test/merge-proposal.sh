@@ -110,8 +110,40 @@ if node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/fork-owner" 
 fi
 grep -q 'Only the upstream owner' "$tmp/not-owner"
 test "$(git ls-remote "$url" refs/heads/main | cut -f1)" = "$base"
+if [ "${ANBOT_TEST_BROWSER_ACCEPTANCE:-0}" = 1 ]; then
+  node --input-type=module - "$root" "$tmp" "$origin" "$repo" "$proposal" <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const [root, dir, origin, repo, proposal] = process.argv.slice(2)
+const { loadIdentity } = await import(pathToFileURL(root + '/cli/storage.mjs'))
+const { createGitRecord } = await import(pathToFileURL(root + '/cli/git-records.mjs'))
+const gateway = origin + '/api/git/' + repo + '/accept-proposal'
+const get = () => fetch(gateway + '?proposal=' + encodeURIComponent(proposal))
+const owner = await loadIdentity(dir + '/owner')
+const fork = await loadIdentity(dir + '/fork-owner')
+const preview = await get()
+assert.equal(preview.status, 200, await preview.clone().text())
+const { owner: signer, fields } = await preview.json()
+assert.equal(signer, owner.author)
+const pin = JSON.parse(readFileSync(dir + '/fork-head', 'utf8'))
+assert.equal(fields.commit, pin.commit)
+assert.equal(fields.proposal, proposal)
+const post = record => fetch(gateway, { method: 'POST', body: JSON.stringify(record) })
+assert.equal((await post(await createGitRecord(fork, fields))).status, 400)
+const record = await createGitRecord(owner, fields)
+const accepted = await post(record)
+assert.equal(accepted.status, 201, await accepted.clone().text())
+assert.equal((await accepted.json()).id, record.id)
+assert.equal((await post(record)).status, 201) // exact retry
+const stale = await get()
+assert.equal(stale.status, 400)
+writeFileSync(dir + '/accepted', JSON.stringify({ commit: fields.commit }))
+JS
+else
 node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/owner" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/accepted"
+fi
 test "$(field "$tmp/accepted" commit)" = "$tip"
 if node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/owner" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/stale" 2>&1; then
