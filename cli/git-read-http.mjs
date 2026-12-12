@@ -227,6 +227,10 @@ export async function serveGitRead(root, verified, pathname, query, response) {
     if (view === 'overview') body.readme = readReadme(bare, revision.commit, gitBase)
     sendJson(response, 200, { ...body, ...listing })
   } catch (error) {
+    if (error.conflictingTips) {
+      sendJson(response, 409, { error: 'conflict', message: error.message, tips: error.conflictingTips })
+      return
+    }
     console.error(error.message)
     sendError(response, 503, 'Published Git data unavailable')
   }

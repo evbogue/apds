@@ -699,7 +699,12 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
     const configuredMatch = prefix && repoHash.startsWith(prefix)
     let requestedRepository = null
     if (prefix && !configuredMatch && prefix.length === 43) {
-      try { requestedRepository = await selectedRepositoryById(root, prefix, verified) } catch { /* Unknown hash. */ }
+      try { requestedRepository = await selectedRepositoryById(root, prefix, verified) } catch (error) {
+        if (error.conflictingTips) {
+          response.writeHead(409).end(error.message + '\n')
+          return
+        }
+      }
     }
     const matches = configuredMatch || Boolean(requestedRepository)
     const advertise = request.method === 'GET' && endpoint === '/info/refs'
@@ -746,6 +751,10 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
         : requestedRepository
       serveGit(request, response, selected.bare, endpoint, query, write)
     } catch (error) {
+      if (error.conflictingTips) {
+        response.writeHead(409).end(error.message + '\n')
+        return
+      }
       console.error(error.message)
       response.writeHead(503).end('Publication unavailable\n')
     }

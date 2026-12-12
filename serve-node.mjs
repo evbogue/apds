@@ -51,6 +51,7 @@ const media = openMediaMetadata(APDS_DATA_DIR, andfsBlocks)
 const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
 const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories, media,
+  gitJobs: openDirectoryStore(join(APDS_DATA_DIR, 'git-transfers')),
   imageJobs: openDirectoryStore(join(APDS_DATA_DIR, 'image-reconciliation')) })
 const store = openRelayStore(APDS_DATA_DIR)
 const privateStore = openRelayStore(join(APDS_DATA_DIR, 'private-v1'))

@@ -120,7 +120,7 @@ Node APDS peers discover signed Git repositories and recover authorized
 updates over ordinary gossip without per-repository configuration. When a
 peer receives an update, it requests the manifest and missing AndFS blocks
 from its connected peers and verifies the blocks before saving them in APDS.
-Incomplete transfers are retried. Set `APDS_GIT_REPOS` only when a relay
+Admitted Git transfers are persisted in the relay data directory. After restart the relay requests missing blocks from connected peers and reuses verified blocks already on disk. Set `APDS_GIT_REPOS` only when a relay
 should restrict its recovery work to selected repository IDs. The log and
 storage stay in APDS. ANBot verifies and selects the Git ref separately.
 

@@ -39,7 +39,7 @@ import {
   requireThat, utf8Decode, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
-import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { findGaps } from './chain.mjs'
 
@@ -276,11 +276,13 @@ export async function pull(store, baseUrl, options = {}) {
     body?.type === 'git-writers' && body.repo.id === repoId && recordAuthor(record) === publisher)
     .map(({ body }) => body.ref))
   requireThat(previous || policyRefs.size <= 1, 'Select a Git ref before syncing multiple writer policies')
-  const ref = previous?.ref ?? [...policyRefs][0] ?? repoBody?.defaultRef ?? 'refs/heads/master'
+  const selectedRef = previous?.ref ?? releaseRevision?.ref ?? repoBody?.defaultRef ?? [...policyRefs][0]
+  const ref = selectedRef ?? 'refs/heads/master'
   const { id: policyId, policies } = await chooseWriterPolicy(
     read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
   const policy = policies.get(policyId)
   const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId) &&
+    (!selectedRef || body.ref === selectedRef) &&
     (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
     writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
 
@@ -552,11 +554,7 @@ export async function pull(store, baseUrl, options = {}) {
       await walkWriterEpoch(read, repoId, publisher, head.body.policy, pinnedPolicy, [head.record.id])
     }
   } else {
-    const referenced = new Set()
-    for (const update of updates) {
-      const prev = update.body.previous ?? null
-      if (prev !== null) referenced.add(prev)
-    }
+    const referenced = new Set(updates.flatMap(update => updateParents(update.body)))
     let tips = updates.filter(update => !referenced.has(update.record.id))
     if (policy) {
       const eligible = updates.filter(update => update.body.policy === policyId)
@@ -565,13 +563,12 @@ export async function pull(store, baseUrl, options = {}) {
         : new Map()
       const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
       tips = eligible.filter(update => !parents.has(update.record.id))
-      requireThat(new Set(tips.map(update => update.body.commit)).size <= 1,
-        'Conflicting writer updates: ' + tips.map(update => update.record.id).join(', '))
       if (!tips.length) {
         const fallback = localCurrent ?? await read(policy.base)
         tips = [{ ...fallback, timestamp: envelopeTimestamp(fallback.record.signature) }]
       }
     }
+    checkConflictingTips(tips)
     requireThat(tips.length > 0, 'Update chain has no tip')
     tips.sort((a, b) => (a.timestamp - b.timestamp) ||
       (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))

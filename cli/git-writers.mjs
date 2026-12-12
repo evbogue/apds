@@ -76,6 +76,12 @@ export async function readAuthorizedUpdate(read, repoId, owner, id) {
   return item
 }
 
+export function checkConflictingTips(tips) {
+  if (new Set(tips.map(({ body }) => body.commit)).size <= 1) return
+  const ids = tips.map(({ record }) => record.id).sort()
+  throw Object.assign(Error('Conflicting writer updates: ' + ids.join(', ')), { conflictingTips: ids })
+}
+
 export function updateParents(update) {
   return update.previous ? [update.previous, ...(update.mergeParents ?? [])] : []
 }

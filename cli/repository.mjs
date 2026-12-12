@@ -5,7 +5,7 @@ import {
   createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
-import { chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
+import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { base64Encode, decodeHash, recordAuthor } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
@@ -168,7 +168,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
   requireThat(!expectedUpdate || previous?.updateId === expectedUpdate, 'Selected update changed. Fetch and retry.')
   requireThat(!previous || previous.ref === ref, `This node publishes ${previous?.ref}`)
 
-  requireThat(!mergeParents.length || previous?.policyId, 'Merge updates require a writer policy')
+  requireThat(!mergeParents.length || previous?.updateId, 'Merge updates require a previous revision')
   requireThat(!proposal || (previous?.updateId && !mergeParents.length),
     'Accept a proposal on an existing upstream head without --merge-update')
   const work = mkdtempSync(join(root, '.publish-'))
@@ -415,8 +415,7 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
     const parentIds = new Set(updates.flatMap(({ body }) => updateParents(body)))
     choices = updates.filter(({ record }) => !parentIds.has(record.id))
   }
-  requireThat(new Set(choices.map(({ body }) => body.commit ?? null)).size <= 1,
-    'Repository has conflicting authorized updates')
+  checkConflictingTips(choices)
   choices.sort((a, b) => a.record.id.localeCompare(b.record.id))
   const update = choices.at(-1)
   let selection = { repoId, ref, updateId: update?.record.id ?? null, policyId: policyId ?? null }

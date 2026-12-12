@@ -4,14 +4,15 @@
 import assert from 'node:assert/strict'
 import { createPrivateKey } from 'node:crypto'
 import { createServer } from 'node:http'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { once } from 'node:events'
 import { execFileSync, spawn } from 'node:child_process'
 import { join, resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const [checkout, dir, gateway, repo, proposal, relay] = process.argv.slice(2)
 const appRoot = resolve(checkout)
+const apdsRoot = fileURLToPath(new URL('../../', import.meta.url))
 const { chromium } = await import(pathToFileURL(join(appRoot, 'shared/node_modules/playwright/index.mjs')))
 const { d, x } = createPrivateKey(readFileSync(join(dir, 'fork-owner/identity.pem'))).export({ format: 'jwk' })
 const publicBytes = Buffer.from(x, 'base64url')
@@ -29,7 +30,7 @@ const app = spawn(process.execPath, ['serve-app-node.js'], { cwd: appRoot, env: 
   ...process.env, HOST: '127.0.0.1', PORT: String(port), DATA_DIR: join(dir, 'app'),
   APDS_ORIGIN: relay, FEED_ROWS_UPSTREAM: relay, ANPROTO_RECORD_SYNC: '0',
   WORKSPACE_GIT_UPSTREAM: gateway, APDS_RELAY_URL: relay.replace('http:', 'ws:'),
-  APDS_ALTERNATE_RELAY_URL: '',
+  ANPROTO_GIT_REPOSITORIES: JSON.stringify({ [repo]: gateway }), APDS_ALTERNATE_RELAY_URL: '',
 } })
 let browser
 try {
@@ -49,14 +50,22 @@ try {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 },
     isMobile: true, hasTouch: true, colorScheme: 'dark', serviceWorkers: 'block' })
   await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort())
-  // Only the browser's APDS identity store is stubbed; all Git requests reach the actual gateway.
-  await context.route('https://esm.sh/gh/evbogue/apds@4934fac/apds.js', route => route.fulfill({
-    contentType: 'application/javascript', headers: { 'access-control-allow-origin': '*' },
-    body: `const key = ${JSON.stringify(keypair)}; const store = new Map();
-      export const apds = { start: async () => {}, pubkey: async () => key.slice(0,44), keypair: async () => key,
-        query: async () => [], get: async key => store.get(key), put: async (k,v) => store.set(k,v),
-        getOpenedLog: async () => [], getHashLog: async () => [], getLatest: async () => null };`
-  }))
+  // Serve the local browser APDS implementation in place of its CDN import.
+  // Seed only a disposable key and keep all signing, storage and UI code real.
+  await context.route('https://esm.sh/gh/evbogue/apds@4934fac/**', route => {
+    const filename = new URL(route.request().url()).pathname.split('@4934fac/')[1]
+    if (!/^(?:apds|lib\/[a-z0-9-]+)\.js$/.test(filename)) return route.abort()
+    let body = readFileSync(join(apdsRoot, filename), 'utf8')
+    if (filename === 'apds.js') body += `
+      const start = apds.start
+      apds.start = async name => {
+        const store = await cachekv(name)
+        await start(name, store, store)
+        await apds.put('keypair', ${JSON.stringify(keypair)})
+      }`
+    return route.fulfill({ contentType: 'application/javascript',
+      headers: { 'access-control-allow-origin': '*' }, body })
+  })
   await context.routeWebSocket('**/*', route => route.close())
   const submissions = []
   const receipts = []
@@ -74,6 +83,43 @@ try {
   const skip = page.getByRole('button', { name: 'Skip', exact: true })
   if (await skip.isVisible({ timeout: 1000 })) await skip.click()
   await page.getByRole('link', { name: 'Permalink at commit ' + base.commit }).waitFor()
+  await page.getByRole('button', { name: 'New repository' }).click()
+  const create = page.getByRole('dialog')
+  await create.getByLabel('Name', { exact: true }).fill('browser-origin')
+  await create.getByLabel('Default branch').fill('main')
+  await create.getByRole('button', { name: 'Create', exact: true }).click()
+  await page.waitForURL(url => url.hash.startsWith('#git/') && url.hash !== '#git/' + repo)
+  const created = page.url().split('#git/')[1]
+  assert.match(created, /^[a-zA-Z0-9_-]{43}$/)
+  const cli = (...args) => execFileSync(process.execPath, [join(apdsRoot, 'cli/apds.mjs'), ...args], { encoding: 'utf8' })
+  const developer = join(dir, 'new-repo-writer')
+  const key = cli('identity', '--data', developer).trim()
+  await page.getByRole('button', { name: 'Add writer' }).click()
+  const grant = page.getByRole('dialog')
+  await grant.getByLabel('Writer public key').fill(key)
+  await grant.getByRole('button', { name: 'Grant access' }).click()
+  await page.getByText(key, { exact: true }).waitFor()
+  const newUrl = '/git/' + created + '.git'
+  const first = JSON.parse(cli('push', '--data', developer, '--source', join(dir, 'source'),
+    '--repo=' + created, '--peer', gateway + newUrl, '--branch', 'main'))
+  const record = await (await fetch(relay + '/records/' + encodeURIComponent(first.updateId))).json()
+  assert.equal(record.signature.slice(0, 44), key)
+  await page.reload()
+  await page.getByRole('link', { name: 'Permalink at commit ' + first.commit }).waitFor()
+  execFileSync('git', ['clone', '-q', origin + newUrl, join(dir, 'from-browser')])
+  assert.equal(execFileSync('git', ['-C', join(dir, 'from-browser'), 'rev-parse', 'HEAD'],
+    { encoding: 'utf8' }).trim(), first.commit)
+  console.log('PASS: browser created an unmapped repo and granted its first CLI writer; app gateway served its exact clone')
+  const conflictDir = join(dir, 'browser-conflict')
+  mkdirSync(conflictDir)
+  execFileSync('sh', [join(apdsRoot, 'cli/test/owner-conflict.sh'), join(apdsRoot, 'cli/apds.mjs'),
+    conflictDir, gateway, '--leave-conflict'])
+  const conflict = JSON.parse(readFileSync(join(conflictDir, 'conflict-view.json')))
+  await page.goto(origin + '/#git/' + conflict.repo)
+  await page.getByText('Conflicting signed branch updates: ' + conflict.tips.join(', '), { exact: true }).waitFor()
+  console.log('PASS: browser displays both conflicting owner-signed tips')
+
+  await page.goto(origin + '/#git/' + repo)
   const downloadBundle = page.getByRole('button', { name: 'Download bundle' })
   await context.route('**/blocks/*', route => route.fulfill({ body: '{}' }), { times: 1 })
   await downloadBundle.click()

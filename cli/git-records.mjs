@@ -97,7 +97,7 @@ function validateFields(fields) {
       validateBundle(fields.bundle)
       requireThat(fields.policy === undefined || isHash(fields.policy),
         'Invalid update policy')
-      requireThat(fields.mergeParents === undefined || (fields.policy && isHash(fields.previous) && Array.isArray(fields.mergeParents) &&
+      requireThat(fields.mergeParents === undefined || (isHash(fields.previous) && Array.isArray(fields.mergeParents) &&
         fields.mergeParents.length > 0 && fields.mergeParents.length <= 8 && fields.mergeParents.every(isHash) &&
         new Set([fields.previous, ...fields.mergeParents]).size === fields.mergeParents.length + 1),
         'Invalid Git merge parents')

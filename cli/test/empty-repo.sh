@@ -124,6 +124,7 @@ node "$cli" push --data "$scratch/writer" --source "$scratch/source" "--repo=$re
   --peer "$url" --branch main >"$scratch/second-push"
 second_update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$scratch/second-push")
 test "$second_update_id" != "$update_id"
+sh "$cli_root/test/owner-conflict.sh" "$cli" "$scratch" "$owner_origin"
 # Owner goes offline; a fresh reader recovers the second tip from the writer peer.
 kill "$server"
 wait "$server" 2>/dev/null || :
