@@ -69,7 +69,6 @@ export async function readAuthorizedUpdate(read, repoId, owner, id) {
   const item = await read(id)
   const { body, author } = item
   requireThat(body.type === 'git-update' && body.repo.id === repoId, 'Invalid Git update')
-  requireThat(!body.proposal || author === owner, 'Only the upstream owner can accept a merge proposal')
   const policies = await readWriterPolicies(read, repoId, owner, body.policy)
   const policy = policies.get(body.policy)
   requireThat((!policy || policy.ref === body.ref) &&
@@ -108,7 +107,8 @@ export async function walkWriterEpoch(read, repoId, owner, policyId, policy, hea
 // Only a separately signed upstream update may accept it.
 export async function verifyMergeProposal(read, repoId, owner, update, signer) {
   if (!update.proposal) return null
-  requireThat(signer === owner, 'Only the upstream owner can accept a merge proposal')
+  const policies = await readWriterPolicies(read, repoId, owner, update.policy)
+  requireThat(writerAllowed(policies.get(update.policy), signer, owner, update.ref), 'Signer cannot update this ref')
   const { body: proposal } = await read(update.proposal)
   requireThat(proposal.type === 'git-merge-proposal' && proposal.upstream.id === repoId &&
     proposal.upstream.update === update.previous && proposal.ref === update.ref &&

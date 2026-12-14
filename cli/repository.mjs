@@ -195,7 +195,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
       await verifyAcceptedProposal(read, previous.repoId, owner,
-        { proposal, previous: previous.updateId, ref, commit }, identity.author, snapshot)
+        { proposal, previous: previous.updateId, ref, commit, policy: policyId }, identity.author, snapshot)
     } else if (previous) {
       const owner = await validateRepository(root, previous.repoId)
       const repository = await readGitRecord(root, owner, previous.repoId)
@@ -363,7 +363,7 @@ export async function selectedRepository(root, verified) {
   return selectedRepositoryById(root, recordPath(selection.repoId), verified)
 }
 
-export async function selectedRepositoryById(root, repoHash, verified) {
+export async function selectedRepositoryById(root, repoHash, verified, { allowFallback = true } = {}) {
   requireThat(/^[A-Za-z0-9_-]{43}$/.test(repoHash), 'Invalid repository hash')
   const store = createFsStore(root)
   let repoRecord
@@ -431,7 +431,7 @@ export async function selectedRepositoryById(root, repoHash, verified) {
       try {
         bare = await materialize(root, selection, work)
       } catch (error) {
-        if (!knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
+        if (!allowFallback || !knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
         rmSync(work, { recursive: true, force: true })
         work = mkdtempSync(join(cache, 'publication-'))
         selection = { ...knownSelection }
@@ -453,6 +453,89 @@ export async function selectedRepositoryById(root, repoHash, verified) {
   return { repoId, ref: selection.ref, updateId: selection.updateId,
     commit: selection.updateId ? git(bare, 'rev-parse', selection.ref) : null, policyId: policyId ?? null,
     policyEpoch: policy?.epoch ?? 0, writers: policy?.writers ?? [], bare, owner, name: repo.name }
+}
+
+// Prepare an unsigned, exact candidate for an upstream writer to review and
+// sign in the browser. A self-contained fork bundle can be reused only when
+// it names the very same target ref; other cases require a new bundle.
+export async function prepareMergeAcceptance(root, repoHash, proposalId, verified) {
+  const store = createFsStore(root)
+  const read = id => readSignedGitRecord(store, id)
+  const selected = await selectedRepositoryById(root, repoHash, verified, { allowFallback: false })
+  const { body: proposal } = await read(proposalId)
+  requireThat(proposal.type === 'git-merge-proposal' && proposal.upstream.id === selected.repoId &&
+    proposal.upstream.update === selected.updateId && proposal.ref === selected.ref,
+    'Merge proposal no longer matches the upstream head')
+  const fork = await read(proposal.fork.id)
+  const { body: tip } = await readAuthorizedUpdate(read, proposal.fork.id, fork.author, proposal.fork.update)
+  requireThat(tip.ref === selected.ref, 'Fork bundle names another ref; prepare a new upstream bundle')
+  const fields = {
+    anbot: 1, type: 'git-update', repo: { format: 'anproto', id: selected.repoId },
+    ref: selected.ref, objectFormat: 'sha1', commit: proposal.fork.commit,
+    bundle: tip.bundle, previous: selected.updateId, proposal: proposalId,
+    ...(selected.policyId ? { policy: selected.policyId } : {})
+  }
+  const directory = mkdtempSync(join(root, '.proposal-'))
+  try {
+    const { bare } = await repositoryAtUpdate(root, recordPath(proposal.fork.id), proposal.fork.update, directory)
+    await verifyAcceptedProposal(read, selected.repoId, selected.owner, fields, selected.owner, bare)
+    requireThat(git(bare, 'rev-parse', selected.ref) === fields.commit, 'Fork commit does not match the proposal')
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+  return { owner: selected.owner, fields }
+}
+
+// Check the signed candidate against a fresh preflight, never accept a
+// stale browser preview or any caller-supplied replacement bundle.
+export async function submitMergeAcceptance(root, repoHash, record, verified) {
+  const store = createFsStore(root)
+  const author = recordAuthor(record)
+  const { body } = await verifyGitRecord(record, author)
+  requireThat(body.type === 'git-update' && body.proposal &&
+    recordPath(body.repo.id) === repoHash, 'Expected a signed proposal acceptance')
+  const selected = await selectedRepositoryById(root, repoHash, verified, { allowFallback: false })
+  requireThat(writerAllowed(selected, author, selected.owner, body.ref), 'Signer cannot update this ref')
+  if (selected.updateId === record.id) return { id: record.id, status: 'published' }
+  const { fields } = await prepareMergeAcceptance(root, repoHash, body.proposal, verified)
+  requireThat(body.ref === fields.ref && body.commit === fields.commit &&
+    body.previous === fields.previous && body.policy === fields.policy &&
+    body.bundle.id === fields.bundle.id && body.bundle.format === fields.bundle.format &&
+    !body.pushId && !body.mergeParents, 'Signed acceptance differs from the prepared proposal')
+  // A local concurrent change should fail closed before publishing. Peers
+  // independently validate the same signed ancestry and detect conflicts.
+  const current = await selectedRepositoryById(root, repoHash, verified, { allowFallback: false })
+  requireThat(current.updateId === fields.previous && (current.policyId ?? undefined) === fields.policy,
+    'Upstream changed. Refresh the proposal before accepting.')
+  const durable = await store.getSelection()
+  await store.putRecord(record.id, new TextEncoder().encode(JSON.stringify(record)))
+  // The public signed record is authoritative. Also refresh the CLI
+  // selection if it is serving this very repo, rather than leaving its
+  // branch behind the browser acceptance. Do not touch another repo.
+  if (durable?.repoId === current.repoId &&
+      durable.updateId === fields.previous) {
+    try {
+      await store.putSelection({ repoId: current.repoId, ref: fields.ref,
+        updateId: record.id, policyId: current.policyId }, durable)
+    } catch { /* Another local writer moved the selection; readers reconcile signed records. */ }
+  }
+  return { id: record.id, status: 'published' }
+}
+
+// Resolve a signed revision only along the selected, materialized branch history.
+export async function publishedUpdate(root, selected, hash) {
+  const wanted = base64Encode(decodeHash(hash, 32, true))
+  const store = createFsStore(root)
+  const pending = [selected.updateId]
+  const seen = new Set()
+  while (pending.length) {
+    const id = pending.pop()
+    if (!id || seen.has(id)) continue
+    requireThat(seen.size < 32768, 'Update history exceeds limit')
+    seen.add(id)
+    const { body } = await readSignedGitRecord(store, id)
+    if (id === wanted) return { id, commit: body.commit }
+    pending.push(...updateParents(body))
+  }
+  return null
 }
 
 export async function repositoryAtUpdate(root, repoHash, updateId, directory) {

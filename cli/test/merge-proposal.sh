@@ -33,6 +33,7 @@ a_pid=$relay_pid
 relay "$b"
 relay "$c"
 export ANBOT_APDS_ORIGIN="http://127.0.0.1:$a"
+node "$cli" identity --data "$tmp/outsider" >/dev/null
 node "$cli" identity --data "$tmp/owner" >/dev/null
 node "$cli" identity --data "$tmp/fork-owner" >"$tmp/fork-key"
 git init -qb main --object-format=sha1 "$tmp/source"
@@ -74,7 +75,7 @@ JS
 fork=$(cat "$tmp/fork-repo")
 node "$cli" sync --data "$tmp/fork" "--repo=$fork" --peer "ws://127.0.0.1:$a" >"$tmp/sync-fork"
 git clone -q --no-hardlinks "$tmp/source" "$tmp/fork-source"
-node -e "require('node:fs').writeFileSync(process.argv[1], Buffer.from([0, 255, 23, 42]))" "$tmp/fork-source/payload.bin"
+node -e "require('node:fs').writeFileSync(process.argv[1], require('node:crypto').randomBytes(750000))" "$tmp/fork-source/payload.bin"
 commit "$tmp/fork-source" fork-change
 node "$cli" publish --data "$tmp/fork" --identity-data "$tmp/fork-owner" \
   --source "$tmp/fork-source" --branch main >"$tmp/fork-head"
@@ -104,14 +105,52 @@ test "$(git ls-remote "$url" refs/heads/main | cut -f1)" = "$base"
 # Prepare the owner's candidate from the exact proposed commit.
 git -C "$tmp/source" fetch -q "$tmp/fork-source" main
 git -C "$tmp/source" merge --ff-only FETCH_HEAD >/dev/null
-if node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/fork-owner" \
+if node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/outsider" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/not-owner" 2>&1; then
-  echo 'A delegated writer accepted a proposal without the upstream owner' >&2; exit 1
+  echo 'An unauthorized identity accepted a proposal' >&2; exit 1
 fi
-grep -q 'Only the upstream owner' "$tmp/not-owner"
+grep -q 'not a writer' "$tmp/not-owner"
 test "$(git ls-remote "$url" refs/heads/main | cut -f1)" = "$base"
-node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/owner" \
+if [ "${ANBOT_TEST_BROWSER_ACCEPTANCE:-0}" = 1 ]; then
+  node --input-type=module - "$root" "$tmp" "$origin" "$repo" "$proposal" <<'JS'
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
+const [root, dir, origin, repo, proposal] = process.argv.slice(2)
+const { loadIdentity } = await import(pathToFileURL(root + '/cli/storage.mjs'))
+const { createGitRecord } = await import(pathToFileURL(root + '/cli/git-records.mjs'))
+const gateway = origin + '/api/git/' + repo + '/accept-proposal'
+const get = () => fetch(gateway + '?proposal=' + encodeURIComponent(proposal))
+const owner = await loadIdentity(dir + '/owner')
+const fork = await loadIdentity(dir + '/fork-owner')
+const preview = await get()
+assert.equal(preview.status, 200, await preview.clone().text())
+const { owner: signer, fields } = await preview.json()
+assert.equal(signer, owner.author)
+const pin = JSON.parse(readFileSync(dir + '/fork-head', 'utf8'))
+assert.equal(fields.commit, pin.commit)
+assert.equal(fields.proposal, proposal)
+const post = record => fetch(gateway, { method: 'POST', body: JSON.stringify(record) })
+assert.equal((await post(await createGitRecord(await loadIdentity(dir + '/outsider'), fields))).status, 400)
+// When a built App is supplied, the browser performs this write instead.
+if (!process.env.ANBOT_TEST_APP_CHECKOUT) {
+  const record = await createGitRecord(fork, fields)
+  const accepted = await post(record)
+  assert.equal(accepted.status, 201, await accepted.clone().text())
+  assert.equal((await accepted.json()).id, record.id)
+  assert.equal((await post(record)).status, 201) // exact retry
+  const stale = await get()
+  assert.equal(stale.status, 400)
+  writeFileSync(dir + '/accepted', JSON.stringify({ commit: fields.commit }))
+}
+JS
+  if [ -n "${ANBOT_TEST_APP_CHECKOUT:-}" ]; then
+    node "$root/cli/test/browser-acceptance.mjs" "$ANBOT_TEST_APP_CHECKOUT" "$tmp" "$origin" "$repo" "$proposal" "$ANBOT_APDS_ORIGIN"
+  fi
+else
+node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/fork-owner" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/accepted"
+fi
 test "$(field "$tmp/accepted" commit)" = "$tip"
 if node "$cli" publish --data "$tmp/upstream" --identity-data "$tmp/owner" \
   --source "$tmp/source" --branch main "--accept-proposal=$proposal" >"$tmp/stale" 2>&1; then
@@ -130,4 +169,10 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$c" node "$cli" clone "$repo" \
 test "$(git -C "$tmp/checkout-c" rev-parse HEAD)" = "$tip"
 cmp "$tmp/source/payload.bin" "$tmp/checkout-c/payload.bin"
 git -C "$tmp/checkout-c" fsck --full
-echo 'PASS: browser-shaped pinned fork proposal, upstream owner acceptance, stale proposal rejection and third-peer exact binary recovery'
+if [ "${ANBOT_TEST_BROWSER_ACCEPTANCE:-0}" = 1 ] && [ -n "${ANBOT_TEST_APP_CHECKOUT:-}" ]; then
+  ANBOT_APDS_ORIGIN="http://127.0.0.1:$b" node "$cli" serve --data "$tmp/reader-b" --identity-data "$tmp/outsider" --port "$gateway" >"$tmp/reader-url" &
+  pids="$pids $!"
+  for try in 1 2 3 4 5; do if [ -s "$tmp/reader-url" ]; then break; fi; sleep 1; done
+  node "$root/cli/test/browser-resume.mjs" "$ANBOT_TEST_APP_CHECKOUT" "$tmp" "$origin" "$repo" "$b" "$c"
+fi
+echo 'PASS: pinned fork proposal, authorized writer acceptance, stale proposal rejection and third-peer exact binary recovery'

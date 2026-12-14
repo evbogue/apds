@@ -281,7 +281,6 @@ export async function pull(store, baseUrl, options = {}) {
     read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
   const policy = policies.get(policyId)
   const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId) &&
-    (!body.proposal || recordAuthor(record) === publisher) &&
     (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
     writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
 
