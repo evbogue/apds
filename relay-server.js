@@ -5,8 +5,8 @@ import { isDigest } from './lib/partition-store.js'
 
 export const isStaticAsset = path => /^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(path === '/' ? '/index.html' : path)
 
-export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip }) {
-  await apds.start(namespace, store, privateStore)
+export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip, openSignature }) {
+  await apds.start(namespace, store, privateStore, openSignature)
 
   if (!await apds.pubkey()) {
     const keypair = await apds.generate()

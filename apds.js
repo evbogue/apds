@@ -12,6 +12,7 @@ let newMessages = false
 let sort = true
 let revision = 0
 let recordReset = 0
+let openEnvelope = an.open
 
 // Entries whose signatures have already been verified, keyed by sig hash.
 // A stored record is immutable under its content hash, so a signature
@@ -116,7 +117,8 @@ apds.ensureOpenLog = () => serialize(async () => {
   if (sort) await rebuildOpenedLog()
 })
 
-apds.start = async (appId, store, privateStore) => {
+apds.start = async (appId, store, privateStore, openSignature = an.open) => {
+  openEnvelope = openSignature
   if (store) db = store
   if (!store && 'indexedDB' in globalThis) {
     try {
@@ -240,7 +242,7 @@ apds.sign = async (data) => {
 apds.open = async (msg) => {
   try {
     if (msg.endsWith('==')) {
-      return await an.open(msg)
+      return await openEnvelope(msg)
     } //else {
       //console.log('NOT A VALID SIGNATURE ' + msg)
     //}

@@ -14,6 +14,7 @@ import { openMediaMetadata } from './lib/media-metadata.mjs'
 import { openRecordInventory } from './lib/record-inventory.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
 import { openDirectoryStore } from './lib/durable-node.mjs'
+import { openContentSignature } from './cli/core.mjs'
 
 const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
 if (!APDS_DATA_DIR) throw new Error('Set APDS_DATA_DIR to a private relay data directory')
@@ -55,7 +56,13 @@ const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories, med
   imageJobs: openDirectoryStore(join(APDS_DATA_DIR, 'image-reconciliation')) })
 const store = openRelayStore(APDS_DATA_DIR)
 const privateStore = openRelayStore(join(APDS_DATA_DIR, 'private-v1'))
-const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip })
+async function openSignature(envelope) {
+  // WebCrypto verifies the signature off the relay's JavaScript thread.
+  const { timestamp, contentHash } = await openContentSignature(envelope)
+  return String(timestamp).padStart(13, '0') + contentHash
+}
+
+const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip, openSignature })
 const records = openRecordInventory(apds, store, relay.publishRecord)
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })
