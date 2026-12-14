@@ -33,12 +33,6 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     return true
   }
 
-  const requestHash = (ws, hash) => {
-    if (!isHash(hash)) { return }
-    if (!canRequest(hash)) { return }
-    if (ws.readyState === 1) { ws.send(hash) }
-  }
-
   const requestFromPeer = (send, hash) => {
     if (!isHash(hash)) { return }
     if (!canRequest(hash)) { return }
@@ -68,37 +62,49 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     gitGossip.scanImages(sockets).catch(error => console.error('[image gossip] scan failed', error))
   }, 5000)
 
+  let legacyImageTimer
+  let legacyImageRevision
+  let stopped = false
+  function scheduleLegacyImageScan() {
+    if (legacyImageTimer !== undefined || legacyImageRevision === apds.getRecordRevision()) return
+    legacyImageTimer = setTimeout(async () => {
+      try {
+        await apds.ensureOpenLog()
+        const revision = apds.getRecordRevision()
+        const records = [...await apds.query()]
+        const hashes = new Set()
+        for (const [index, record] of records.entries()) {
+          if (stopped) return
+          // One scan serves all connecting peers, with time for HTTP and WS
+          // requests between batches of synchronous reads and YAML parsing.
+          if (index && index % 32 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+          if (!record.text) continue
+          const fields = await apds.parseYaml(record.text)
+          if (isHash(fields.image)) hashes.add(fields.image)
+          if (typeof fields.body !== 'string') continue
+          for (const image of fields.body.matchAll(/!\[[^\n]*?\]\(([^\n]*?)\)/g)) {
+            if (isHash(image[1])) hashes.add(image[1])
+          }
+        }
+        let checked = 0
+        for (const hash of hashes) {
+          if (stopped) return
+          if (checked++ % 32 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+          await gossipQueue.enqueue(hash)
+        }
+        legacyImageRevision = revision
+      } catch (error) {
+        console.error('[image gossip] legacy scan failed', error)
+      } finally {
+        legacyImageTimer = undefined
+      }
+    }, 1000)
+  }
+
   const apdsbot = (ws) => {
     sockets.add(ws)
     ws.onopen = async () => {
-      setTimeout(async () => {
-        const q = await apds.query()
-        for (const m of q) {
-          if (m.text) {
-            const yaml = await apds.parseYaml(m.text)
-            if (yaml.image) {
-              const get = await apds.get(yaml.image)
-              if (!get) {
-                requestHash(ws, yaml.image)
-              }
-            }
-            if (yaml.body) {
-              const images = yaml.body.match(/!\[.*?\]\((.*?)\)/g)
-              if (images) {
-                for (const image of images) {
-                  const src = image.match(/!\[.*?\]\((.*?)\)/)[1]
-                  const imgBlob = await apds.get(src)
-                  if (!imgBlob) {
-                    requestHash(ws, src)
-                  }
-                }
-              }
-            }
-            //console.log(yaml)
-          }
-        }
-        //console.log(q)
-      }, 1000)
+      scheduleLegacyImageScan()
       console.log('CONNECTED!')
     }
     ws.onmessage = async (m) => {
@@ -321,7 +327,13 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     if (newContent) broadcast(content)
     if (added) broadcast(signature)
   }
-  return { handle, publishRecord, attachSocket: apdsbot, stop() { clearInterval(gitTimer); clearInterval(imageTimer); gossipQueue.stop() } }
+  return { handle, publishRecord, attachSocket: apdsbot, stop() {
+    stopped = true
+    clearTimeout(legacyImageTimer)
+    clearInterval(gitTimer)
+    clearInterval(imageTimer)
+    gossipQueue.stop()
+  } }
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.
