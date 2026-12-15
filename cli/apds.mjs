@@ -8,14 +8,14 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { parseArgs } from 'node:util'
 import {
   authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
-  createEmptyRepository, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
+  createEmptyRepository, createFork, createProposal, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
 } from './repository.mjs'
 import {
   createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
   persist, readRecordAuthor, recordPath, requireThat, syncDirectory
 } from './storage.mjs'
 import {
-  base64Decode, base64Encode, decodeHash, maxManifest, parseJson, recordAuthor, utf8Encode, verifyBlock
+  base64Decode, base64Encode, decodeHash, maxManifest, parseJson, recordAuthor, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { postTips } from './chain.mjs'
 import { pushAuth, pushWithIdentity } from './push-auth.mjs'
@@ -36,14 +36,16 @@ import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
 import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
 import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
 import { openReplicationRoom } from './vendor/apds/trystero.mjs'
-import { describeRepositories, withGitPeers } from './peer-git.mjs'
+import { describeRepositories, pushToPeers, withGitPeers } from './peer-git.mjs'
 import { serveGitRead } from './git-read-http.mjs'
 
 
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
-  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--host HOST] [--port PORT]
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
+  apds fork    --data DIR --source CHECKOUT --branch BRANCH --upstream HASH --upstream-update ID --upstream-commit SHA [--name NAME] [--identity-data DIR] [--peer WS_URL ...]
+  apds propose --data DIR --upstream HASH --upstream-update ID --upstream-commit SHA --fork HASH --fork-update ID --fork-commit SHA [--identity-data DIR] [--peer WS_URL ...]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
   apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
@@ -815,6 +817,63 @@ function checkoutGit(directory, ...args) {
     { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim()
 }
 
+// Announce records to peers; relays auto-pull the bundle, then confirm.
+// Requires at least one peer confirmation (pushToPeers throws otherwise).
+async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
+  const store = createFsStore(root)
+  // Announce dependency closure, not just the tip: repo record,
+  // previous/merge-parent chain, policy/proposal references. A peer
+  // confirming only B cannot clone when A was never announced.
+  const records = []
+  const seen = new Set()
+  const queue = [...new Set(recordIds.filter(Boolean))]
+  const required = new Set(queue)
+  while (queue.length) {
+    const id = queue.shift()
+    if (seen.has(id)) continue
+    seen.add(id)
+    const bytes = await store.getRecord(id)
+    if (!bytes) {
+      requireThat(!required.has(id), 'Missing local record ' + id)
+      continue
+    }
+    const record = parseJson(bytes)
+    records.push(record)
+    let body
+    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
+    const deps = [body.repo?.id, body.previous, body.policy, body.proposal,
+      body.previousPolicy, body.base, ...(body.mergeParents ?? []),
+      body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update,
+      body.forkOf?.id, body.forkOf?.update]
+    for (const dep of deps.filter(Boolean)) {
+      if (!seen.has(dep)) { queue.push(dep); if (body.type === 'git-update' || body.type === 'git-writers') required.add(dep) }
+    }
+  }
+  const update = records.find(record => record.id === updateId)
+  requireThat(update, 'Missing local record ' + updateId)
+  const blocks = []
+  const blockSeen = new Set()
+  for (const record of records) {
+    let body
+    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
+    if (body.type !== 'git-update') continue
+    const bundle = body.bundle.id
+    const manifestBytes = await store.getBlock(bundle, maxManifest)
+    requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
+    const manifest = validateManifest(manifestBytes)
+    requireThat(manifest.size > 0, 'Invalid Git bundle manifest ' + bundle)
+    for (const [hash, bytes] of [[bundle, manifestBytes],
+      ...await Promise.all(manifest.chunks.map(async chunk => {
+        const chunkBytes = await store.getBlock(chunk, maxManifest)
+        requireThat(chunkBytes, 'Missing local bundle chunk ' + chunk)
+        return [chunk, chunkBytes]
+      }))]) {
+      if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
+    }
+  }
+  return pushToPeers(peers, { records, blocks, repo: recordPath(repoId), update: recordPath(updateId) })
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2)
   if (!command || command === '--help' || args.includes('--help')) {
@@ -826,7 +885,7 @@ async function main() {
     return
   }
   requireThat(['init', 'publish', 'writers', 'serve', 'push', 'clone', 'pull', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
-    'profile', 'media', 'discover'].includes(command), help)
+    'profile', 'media', 'discover', 'fork', 'propose'].includes(command), help)
   // A URL-safe hash can start with a dash. Consume the leading positional
   // hash before parseArgs so a valid ID is never interpreted as an option.
   const hashClone = command === 'clone' && /^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9+/]{43}=)$/.test(args[0] ?? '')
@@ -835,7 +894,7 @@ async function main() {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
   }
-  if (['init', 'publish', 'writers', 'serve'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (['init', 'publish', 'writers', 'serve', 'fork', 'propose'].includes(command)) options['identity-data'] = { type: 'string' }
   if (command === 'init') Object.assign(options, {
     name: { type: 'string' }, branch: { type: 'string', default: 'master' }
   })
@@ -846,7 +905,17 @@ async function main() {
   if (command === 'publish') {
     Object.assign(options, {
       source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
-      'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' }
+      'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' },
+      peer: { type: 'string', multiple: true }
+    })
+  }
+  if (command === 'fork' || command === 'propose') {
+    Object.assign(options, {
+      source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
+      upstream: { type: 'string' }, 'upstream-update': { type: 'string' },
+      'upstream-commit': { type: 'string' }, fork: { type: 'string' },
+      'fork-update': { type: 'string' }, 'fork-commit': { type: 'string' },
+      peer: { type: 'string', multiple: true }
     })
   }
   if (['sync', 'serve', 'discover'].includes(command)) {
@@ -1203,7 +1272,7 @@ async function main() {
   requireThat(trysteroRepo === undefined || roomName, '--trystero-repo requires --trystero-room')
   const expectedRepo = trysteroRepo === undefined ? undefined : peerRepoId(trysteroRepo)
 
-  const webSocketSync = Boolean(values.peer || values.repo)
+  const webSocketSync = ['sync', 'serve'].includes(command) && Boolean(values.peer || values.repo)
   if (webSocketSync) {
     requireThat(values.peer?.length && values.repo && !roomName && !values.url && !values.wiredove &&
       values.since === undefined && !values['sync-from'],
@@ -1337,6 +1406,37 @@ async function main() {
     return
   }
 
+  if (command === 'fork' || command === 'propose') {
+    initializeStore(root, dirname(root))
+    const identity = await gitIdentity(true)
+    const head = (id, update, commit) => ({
+      id: base64Encode(decodeHash(peerRepoId(id), 32, true)), update, commit })
+    requireThat(values.upstream && values['upstream-update'] && values['upstream-commit'],
+      '--upstream, --upstream-update and --upstream-commit are required')
+    const upstream = head(values.upstream, values['upstream-update'], values['upstream-commit'])
+    if (command === 'propose') {
+      requireThat(values.fork && values['fork-update'] && values['fork-commit'],
+        '--fork, --fork-update and --fork-commit are required')
+      const fork = head(values.fork, values['fork-update'], values['fork-commit'])
+      const result = await createProposal(root, identity, upstream, fork)
+      const peers = values.peer?.length
+        ? await replicateToPeers(root, values.peer,
+            [upstream.id, upstream.update, fork.id, fork.update, result.proposalId], fork.id, fork.update)
+        : undefined
+      console.log(JSON.stringify({ ...result, ...(peers ? { peers } : {}) }))
+      return
+    }
+    requireThat(values.source && values.branch, '--source and --branch are required')
+    const source = realpathSync(checkoutRoot(realpathSync(values.source)))
+    const result = await createFork(root, identity, source, values.branch,
+      values.name ?? basename(source), upstream)
+    const peers = values.peer?.length
+      ? await replicateToPeers(root, values.peer, [result.repoId, result.updateId], result.repoId, result.updateId)
+      : undefined
+    console.log(JSON.stringify({ ...result, ...(peers ? { peers } : {}) }))
+    return
+  }
+
   requireThat(values.source && values.branch, '--source and --branch are required')
   const source = realpathSync(checkoutRoot(realpathSync(values.source)))
   const fromSource = relative(source, root)
@@ -1346,7 +1446,12 @@ async function main() {
   const identity = await gitIdentity(true)
   const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
     undefined, undefined, values['merge-update'], values['accept-proposal'])
-  console.log(JSON.stringify({ ...result, cloneUrl: baseUrl + clonePath(result.repoId) }))
+  const peers = values.peer?.length
+    ? await replicateToPeers(root, values.peer,
+        [result.repoId, result.updateId, values['accept-proposal']], result.repoId, result.updateId)
+    : undefined
+  console.log(JSON.stringify({ ...result, cloneUrl: baseUrl + clonePath(result.repoId),
+    ...(peers ? { peers } : {}) }))
 }
 
 try {
