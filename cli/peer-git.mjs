@@ -267,10 +267,15 @@ export async function pushToPeers(addresses, { records, blocks, repo, update }) 
     let peer
     try {
       peer = await openPeer(address)
-      const announced = await peer.announce(records, byHash)
-      requireThat(Array.isArray(announced.announced) &&
-        records.every(record => announced.announced.includes(record.id)),
-        'Peer did not announce every record')
+      const pulled = []
+      for (let offset = 0; offset < records.length; offset += 16) {
+        const batch = records.slice(offset, offset + 16)
+        const announced = await peer.announce(batch, byHash)
+        requireThat(Array.isArray(announced.announced) &&
+          batch.every(record => announced.announced.includes(record.id)),
+          'Peer did not announce every record')
+        pulled.push(...(announced.pulled ?? []))
+      }
       let confirmation = await peer.sendJson({ op: 'confirm', repo, update })
       if (!confirmation.confirmed) {
         for (const { hash, bytes } of blocks) {
@@ -285,7 +290,7 @@ export async function pushToPeers(addresses, { records, blocks, repo, update }) 
       requireThat(confirmation.confirmed === true,
         'Peer cannot serve the complete bundle: ' + (confirmation.missing ?? []).join(', '))
       results.push({ peer: address, confirmed: true, bundle: confirmation.bundle,
-        blocks: confirmation.blocks, pulled: announced.pulled ?? [] })
+        blocks: confirmation.blocks, pulled })
     } catch (error) {
       results.push({ peer: address, confirmed: false, error: error.message })
     } finally {

@@ -821,23 +821,55 @@ function checkoutGit(directory, ...args) {
 // Requires at least one peer confirmation (pushToPeers throws otherwise).
 async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
   const store = createFsStore(root)
+  // Announce dependency closure, not just the tip: repo record,
+  // previous/merge-parent chain, policy/proposal references. A peer
+  // confirming only B cannot clone when A was never announced.
   const records = []
-  for (const id of [...new Set(recordIds.filter(Boolean))]) {
+  const seen = new Set()
+  const queue = [...new Set(recordIds.filter(Boolean))]
+  const required = new Set(queue)
+  while (queue.length) {
+    const id = queue.shift()
+    if (seen.has(id)) continue
+    seen.add(id)
     const bytes = await store.getRecord(id)
-    requireThat(bytes, 'Missing local record ' + id)
-    records.push(parseJson(bytes))
+    if (!bytes) {
+      requireThat(!required.has(id), 'Missing local record ' + id)
+      continue
+    }
+    const record = parseJson(bytes)
+    records.push(record)
+    let body
+    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
+    const deps = [body.repo?.id, body.previous, body.policy, body.proposal,
+      body.previousPolicy, body.base, ...(body.mergeParents ?? []),
+      body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update,
+      body.forkOf?.id, body.forkOf?.update]
+    for (const dep of deps.filter(Boolean)) {
+      if (!seen.has(dep)) { queue.push(dep); if (body.type === 'git-update' || body.type === 'git-writers') required.add(dep) }
+    }
   }
   const update = records.find(record => record.id === updateId)
-  const { body } = await verifyGitRecord(update, recordAuthor(update))
-  const bundle = body.bundle.id
-  const manifestBytes = await store.getBlock(bundle, maxManifest)
-  requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
-  const manifest = validateManifest(manifestBytes)
-  const blocks = [{ hash: bundle, bytes: manifestBytes }]
-  for (const chunk of manifest.chunks) {
-    const bytes = await store.getBlock(chunk, maxManifest)
-    requireThat(bytes, 'Missing local bundle chunk ' + chunk)
-    blocks.push({ hash: chunk, bytes })
+  requireThat(update, 'Missing local record ' + updateId)
+  const blocks = []
+  const blockSeen = new Set()
+  for (const record of records) {
+    let body
+    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
+    if (body.type !== 'git-update') continue
+    const bundle = body.bundle.id
+    const manifestBytes = await store.getBlock(bundle, maxManifest)
+    requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
+    const manifest = validateManifest(manifestBytes)
+    requireThat(manifest.size > 0, 'Invalid Git bundle manifest ' + bundle)
+    for (const [hash, bytes] of [[bundle, manifestBytes],
+      ...await Promise.all(manifest.chunks.map(async chunk => {
+        const chunkBytes = await store.getBlock(chunk, maxManifest)
+        requireThat(chunkBytes, 'Missing local bundle chunk ' + chunk)
+        return [chunk, chunkBytes]
+      }))]) {
+      if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
+    }
   }
   return pushToPeers(peers, { records, blocks, repo: recordPath(repoId), update: recordPath(updateId) })
 }
