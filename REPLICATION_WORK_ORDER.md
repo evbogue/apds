@@ -10,10 +10,16 @@ Observed in the independent Muse↔Dot handoff (repo
    relay's git-gossip scan pulls them over a live gossip socket. If the
    publisher's relay is not peered (or is running old code), the signed
    update is public but uncloneable — exactly Dot's first failure.
-   Fix direction: `publish --peer WS_URL...` that stays connected until a
-   peer confirms it holds manifest+chunks (or accepts pushed `BK` frames
-   for blocks referenced by a verified git-update), and prints that
-   confirmation. Fail loudly when no peer confirms.
+   Fixed (this change): relays auto-pull on git record receipt — gossip
+   receipt triggers an immediate scan requesting manifest+chunks from
+   gossip peers, and `publish/fork/propose --peer WS_URL...` announce
+   signed records to a relay, which pulls the bundle from the publisher
+   socket (AFS1RQ/BK) and confirms it can serve update+complete bundle.
+   --peer is confirmation/fallback (direct block push if pull gaps);
+   no peer confirmation fails loudly. Old tip serves until complete.
+   Remaining: public relays must deploy this before --peer works there;
+   records arriving with no connected source still wait for a peer that
+   holds the blocks.
 2. **Scan starvation (fixed in this change).** Git-gossip discovery
    re-queried and re-verified the whole signed log every 3s with no
    revision guard; a relay with a large log pegged CPU and peer

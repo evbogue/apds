@@ -58,7 +58,7 @@ const privateStore = openRelayStore(join(APDS_DATA_DIR, 'private-v1'))
 const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip })
 const records = openRecordInventory(apds, store, relay.publishRecord)
 const peers = new WebSocketServer({ noServer: true })
-const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 512 })
+const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
 const server = createServer(async (incoming, outgoing) => {
   try {
     const url = new URL(incoming.url, 'http://relay.invalid')
@@ -95,7 +95,7 @@ server.on('upgrade', (request, socket, head) => {
   if (new URL(request.url, 'http://relay.invalid').pathname === '/andfs/peer') {
     gitPeers.handleUpgrade(request, socket, head, ws => {
       ws.on('error', error => console.error('[git peer] WebSocket failed', error))
-      attachGitPeer(ws, apds, andfsBlocks)
+      attachGitPeer(ws, apds, andfsBlocks, relay.publishRecord)
     })
     return
   }

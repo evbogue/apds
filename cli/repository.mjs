@@ -224,7 +224,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
-      previous: previous?.updateId ?? null, policy: previous?.policyId,
+      previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
       mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
     })
     const selection = { repoId, ref, updateId, policyId: previous?.policyId }
@@ -845,4 +845,47 @@ export function compareDiff(bare, base, head, path) {
 
 export function clonePath(repoId) {
   return `/git/${recordPath(repoId)}.git`
+}
+
+// Fork: new repo record anchored to an exact upstream head, selected in
+// this data directory, then first update published from source. Use a
+// fresh --data (identity via --identity-data) per fork.
+export async function createFork(root, identity, source, branch, name, upstream) {
+  const ref = `refs/heads/${branch}`
+  requireThat(!readState(root, 'selected.json'), 'This data directory already selects a repository; use fresh --data for a fork')
+  const store = createFsStore(root)
+  const upstreamUpdate = await readSignedGitRecord(store, upstream.update)
+  requireThat(upstreamUpdate.body.type === 'git-update' &&
+    upstreamUpdate.body.repo.id === upstream.id && upstreamUpdate.body.ref === ref &&
+    upstreamUpdate.body.commit === upstream.commit, 'Upstream head does not match the stored signed update')
+  const repoId = await writeGitRecord(root, identity, {
+    anbot: 1, type: 'git-repo', name, defaultRef: ref,
+    forkOf: { format: 'anproto', id: upstream.id, update: upstream.update, commit: upstream.commit }
+  })
+  persist(root, 'selected.json', JSON.stringify({ repoId, ref, updateId: null, policyId: null }))
+  const result = await publish(root, identity, source, branch, name, undefined, undefined)
+  return { ...result, forkOf: upstream }
+}
+
+// Proposal: pin upstream + fork heads; moves no ref. Both updates must
+// already be in the local store so pins are verified, not asserted.
+export async function createProposal(root, identity, upstream, fork) {
+  const store = createFsStore(root)
+  const read = id => readSignedGitRecord(store, id)
+  const up = await read(upstream.update)
+  const fk = await read(fork.update)
+  for (const [head, entry] of [[upstream, up], [fork, fk]]) {
+    requireThat(entry.body.type === 'git-update' && entry.body.repo.id === head.id &&
+      entry.body.commit === head.commit, 'Pinned head does not match the stored signed update')
+  }
+  requireThat(up.body.ref === fk.body.ref, 'Fork and upstream refs differ')
+  const forkRepo = await read(fork.id)
+  requireThat(forkRepo.body.type === 'git-repo' &&
+    forkRepo.body.forkOf?.id === upstream.id, 'Fork is not anchored to this upstream')
+  const proposalId = await writeGitRecord(root, identity, {
+    anbot: 1, type: 'git-merge-proposal', ref: up.body.ref,
+    upstream: { format: 'anproto', id: upstream.id, update: upstream.update, commit: upstream.commit },
+    fork: { format: 'anproto', id: fork.id, update: fork.update, commit: fork.commit }
+  })
+  return { proposalId, ref: up.body.ref, upstream, fork }
 }

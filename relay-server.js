@@ -157,6 +157,12 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
         isHash(yaml.repo.id) && !await apds.get(yaml.repo.id)) {
       requestFromPeer(send, yaml.repo.id)
     }
+    if (gitGossip && yaml.type === 'git-update') {
+      // Auto-pull on receipt: don't wait for the 3s scan timer. The scan
+      // requests the bundle manifest+chunks from gossip peers; the old
+      // tip keeps serving until the bundle is complete.
+      gitGossip.scan(sockets).catch(error => console.error('[git gossip] receipt scan failed', error))
+    }
     if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type)) {
       for (const dependency of [yaml.policy, yaml.previousPolicy, yaml.base]) {
         if (isHash(dependency) && !await apds.get(dependency)) requestFromPeer(send, dependency)
