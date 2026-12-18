@@ -39,6 +39,7 @@ import {
   requireThat, utf8Decode, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
+import { bundlePayloadPlan, fullBundleFormat, incrementalBundleFormat } from './git-bundles.mjs'
 import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { findGaps } from './chain.mjs'
@@ -110,17 +111,23 @@ function belongsToRepo(body, repoId) {
   return body?.repo?.id === repoId
 }
 
-function isGitUpdate(body, repoId) {
+function isGitUpdate(body, repoId, supportsIncremental) {
   return body?.anbot === 1 && body.type === 'git-update' &&
     body.repo?.format === 'anproto' && body.repo.id === repoId &&
     typeof body.ref === 'string' && typeof body.commit === 'string' &&
-    body.bundle?.format === 'andfs-v1' && typeof body.bundle.id === 'string' &&
+    (body.bundle?.format === fullBundleFormat ||
+      (supportsIncremental && body.bundle?.format === incrementalBundleFormat)) &&
+    typeof body.bundle.id === 'string' &&
     (body.previous === undefined || body.previous === null || typeof body.previous === 'string')
 }
 
 export async function pull(store, baseUrl, options = {}) {
   const base = baseUrl?.replace(/\/+$/, '')
   const { transport, expectedRepo, releaseRevision } = options
+  // The block verifier alone cannot prove a prerequisite is present and
+  // cleanly applied. Do not let a browser/block-only caller opt in.
+  const supportsIncremental = options.verifyIncrementalBundles === true &&
+    typeof options.verifyBundle === 'function'
   const readPoll = transport ? async cursor => {
     const bytes = await transport.poll(cursor)
     requireThat(bytes instanceof Uint8Array && bytes.byteLength <= maxPollBytes, 'Invalid poll response')
@@ -247,7 +254,7 @@ export async function pull(store, baseUrl, options = {}) {
       requireThat(currentBytes, 'Local selected update is missing')
       const currentRecord = parseJson(currentBytes)
       const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
-      requireThat(isGitUpdate(currentBody, repoId) && currentBody.ref === previous.ref, 'Local selected update is invalid')
+      requireThat(isGitUpdate(currentBody, repoId, supportsIncremental) && currentBody.ref === previous.ref, 'Local selected update is invalid')
       await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, publisher, previous.updateId)
       localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
     }
@@ -281,7 +288,7 @@ export async function pull(store, baseUrl, options = {}) {
   const { id: policyId, policies } = await chooseWriterPolicy(
     read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
   const policy = policies.get(policyId)
-  const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId) &&
+  const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId, supportsIncremental) &&
     (!selectedRef || body.ref === selectedRef) &&
     (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
     writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
@@ -616,6 +623,14 @@ export async function pull(store, baseUrl, options = {}) {
     const targets = segment.includes(head) ? segment : [head, ...segment]
     for (const update of targets) {
       await verifyMergeProposal(readProposalDependency, repoId, publisher, update.body, recordAuthor(update.record))
+    }
+    // No historical Git payload is needed before a verified checkpoint,
+    // but the signed records and authorization history stay available.
+    const payloads = supportsIncremental && targets.some(({ body }) => body.bundle.format === incrementalBundleFormat)
+      ? await bundlePayloadPlan(head,
+        id => readAuthorizedUpdate(readProposalDependency, repoId, publisher, id))
+      : targets
+    for (const update of payloads) {
       try {
         fetched += await ensureBundle(update)
       } catch (error) {

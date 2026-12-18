@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { bundlePayloadPlan, bundlePrerequisites, incrementalBundleFormat } from './git-bundles.mjs'
 import {
   createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
   recoverBundle, requireThat, storeBundle, writeGitRecord
@@ -97,24 +98,40 @@ async function materialize(root, selection, directory) {
   const { body: update } = selectedUpdate
   requireThat(update?.anbot === 1 && update.type === 'git-update' &&
     update.repo?.format === 'anproto' && update.repo.id === selection.repoId &&
-    update.bundle?.format === 'andfs-v1' && update.objectFormat === 'sha1' &&
+    update.objectFormat === 'sha1' &&
     typeof update.commit === 'string' && /^[0-9a-f]{40}$/.test(update.commit) &&
     typeof update.ref === 'string' && update.ref.startsWith('refs/heads/') &&
     selection.ref === update.ref, 'Invalid update record')
 
-  const bundle = join(directory, 'recover.bundle')
-  await recoverBundle(root, update.bundle.id, bundle)
+  const plan = await bundlePayloadPlan(selectedUpdate,
+    id => readAuthorizedUpdate(read, selection.repoId, author, id))
   initBare(directory, bare)
   git(bare, 'check-ref-format', update.ref)
-  // Verification in an empty repository rejects prerequisites.
-  git(bare, 'bundle', 'verify', bundle)
-  requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
-    `${update.commit} ${update.ref}`, 'Bundle heads do not match the signed update')
-  git(bare, 'bundle', 'unbundle', bundle)
-  requireThat(git(bare, 'cat-file', '-t', update.commit) === 'commit', 'Expected a commit')
-  git(bare, 'update-ref', update.ref, update.commit)
-  git(bare, 'symbolic-ref', 'HEAD', update.ref)
-  git(bare, 'fsck', '--full', '--no-dangling')
+  for (const [index, { body }] of plan.entries()) {
+    const bundle = join(directory, 'recover-' + index + '.bundle')
+    await recoverBundle(root, body.bundle.id, bundle)
+    try {
+      const header = Buffer.alloc(64 * 1024)
+      const fd = openSync(bundle, 'r')
+      let length
+      try { length = readSync(fd, header, 0, header.length, 0) }
+      finally { closeSync(fd) }
+      const prerequisites = bundlePrerequisites(header.toString('utf8', 0, length))
+      const incremental = body.bundle.format === incrementalBundleFormat
+      requireThat(incremental
+        ? prerequisites.length === 1 && prerequisites[0] === body.bundle.baseCommit
+        : prerequisites.length === 0, 'Bundle prerequisites do not match the signed update')
+      git(bare, 'bundle', 'verify', bundle)
+      requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
+        `${body.commit} ${body.ref}`, 'Bundle heads do not match the signed update')
+      git(bare, 'bundle', 'unbundle', bundle)
+      requireThat(git(bare, 'cat-file', '-t', body.commit) === 'commit', 'Expected a commit')
+      if (incremental) verifyFastForward(bare, body.bundle.baseCommit, body.commit)
+    } finally {
+      rmSync(bundle, { force: true })
+    }
+  }
+  git(bare, 'fsck', '--full', '--no-dangling', update.commit)
   const verifiedUpdates = new Map([[selection.updateId, selectedUpdate]])
   const pendingUpdates = [selectedUpdate]
   while (pendingUpdates.length) {
@@ -151,6 +168,8 @@ async function materialize(root, selection, directory) {
       }
     }
   }
+  git(bare, 'update-ref', update.ref, update.commit)
+  git(bare, 'symbolic-ref', 'HEAD', update.ref)
   return bare
 }
 

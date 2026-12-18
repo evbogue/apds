@@ -91,6 +91,46 @@ repository served at the clone URL. Its `ref` must start with `refs/heads/`
 and pass Git branch-ref validation. Reject duplicate member names in record
 containers. JSON content is rejected: readers accept only Wiredove messages.
 
+## Incremental Git bundle read format (P1, pre-rollout)
+
+Existing `andfs-v1` descriptors are full checkpoints. They contain no
+prerequisites and need no earlier Git payload, even if they have a signed
+`previous` update. Their hashes and signed records are unchanged.
+
+An incremental Git bundle uses this descriptor inside its signed `git-update`:
+
+```yaml
+bundle:
+  format: andfs-git-increment-v1
+  id: <AndFS manifest hash>
+  baseCommit: <one 40-character SHA-1 prerequisite>
+previous: <exact predecessor git-update record ID>
+```
+
+The signed repository ID, full ref, predecessor record ID, new commit and
+bundle descriptor bind the manifest to one transition. AndFS remains unchanged:
+the manifest hashes the exact Git bundle bytes and describes their chunks.
+No separately mutable base hint is accepted. A reader must independently
+authorize the signed predecessor in the same repository and ref, and its commit
+must exactly equal `baseCommit`. The Git bundle must advertise only the signed
+tip/ref and declare exactly one prerequisite, equal to `baseCommit`. A root,
+conflict resolution or proposal acceptance must continue using a full bundle.
+
+For a cold read, walk the signed predecessor links to the closest full
+checkpoint, rejecting cycles or more than 32 consecutive incremental updates.
+Keep the signed history independently available for authorization, even when
+older Git payloads can be skipped. Import the checkpoint and increments in
+order into a staged repository, checking exact prerequisites and advertised
+heads, fast-forward ancestry, and object connectivity. A failed import or
+authorization check must not advance an existing served ref.
+
+Writers still produce full bundles. Node CLI pull may select an incremental
+tip only through the Git materialization verifier; block-only and browser
+readers do not select this format. A block-completeness-only replica must withhold confirmation rather
+than claim an incremental tip can be served. Before enabling per-repository
+writes, require a complete importer on the serving path, a verified reader for
+all supported destinations and a full-checkpoint rollback path.
+
 ## AndFS bundle storage
 
 Split the bundle into consecutive 262,144-byte chunks. Only the final chunk may

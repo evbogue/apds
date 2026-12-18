@@ -110,6 +110,7 @@ export async function pullFromPeer(root, url, replication = {}) {
     resumeCursor,
     follows,
     listHeldPosts: () => listVerifiedPosts(root),
+    verifyIncrementalBundles: true,
     async verifyBundle(update) {
       await verifySelection(root, { repoId: update.repoId, ref: update.body.ref, updateId: update.id })
     }

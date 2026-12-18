@@ -4,6 +4,7 @@
 // signed content of a Git update names the AndFS bundle blob the update
 // requires; materializing an update fetches that blob before serving.
 import { decodeHash, requireThat } from './core.mjs'
+import { fullBundleFormat, incrementalBundleFormat } from './git-bundles.mjs'
 import { createMessage, hasFrontMatter, parseFrontMatter, readMessage } from './wiredove-content.mjs'
 
 export const gitRecordTypes = ['git-repo', 'git-writers', 'git-update', 'git-push-receipt', 'git-push', 'git-merge-proposal']
@@ -60,9 +61,18 @@ function validatePinnedHead(head) {
   'Invalid pinned repository head')
 }
 
-function validateBundle(bundle) {
-  requireThat(bundle && typeof bundle === 'object' && bundle.format === 'andfs-v1' && isBundleId(bundle.id),
-    'Invalid bundle reference')
+function validateBundle(fields) {
+  const { bundle } = fields
+  requireThat(bundle && typeof bundle === 'object' && isBundleId(bundle.id) &&
+    (bundle.format === fullBundleFormat || bundle.format === incrementalBundleFormat),
+  'Invalid bundle reference')
+  if (bundle.format === fullBundleFormat) {
+    requireThat(bundle.baseCommit === undefined, 'Full bundles cannot name a prerequisite')
+  } else {
+    requireThat(isCommit(bundle.baseCommit) && bundle.baseCommit !== fields.commit &&
+      isHash(fields.previous) && fields.mergeParents === undefined && fields.proposal === undefined,
+    'Incremental bundles need one signed predecessor and prerequisite commit')
+  }
 }
 
 function validateFields(fields) {
@@ -94,7 +104,7 @@ function validateFields(fields) {
       validateRepoRef(fields.repo)
       requireThat(isRef(fields.ref) && fields.objectFormat === 'sha1' && isCommit(fields.commit),
         'Invalid Git update')
-      validateBundle(fields.bundle)
+      validateBundle(fields)
       requireThat(fields.policy === undefined || isHash(fields.policy),
         'Invalid update policy')
       requireThat(fields.mergeParents === undefined || (isHash(fields.previous) && Array.isArray(fields.mergeParents) &&

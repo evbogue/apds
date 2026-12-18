@@ -10,6 +10,7 @@ cli/chain.mjs
 cli/core.mjs
 cli/follows.mjs
 cli/git-read-http.mjs
+cli/git-bundles.mjs
 cli/git-records.mjs
 cli/git-writers.mjs
 cli/live.mjs
