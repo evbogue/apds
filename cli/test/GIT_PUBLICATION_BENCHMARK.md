@@ -1,0 +1,41 @@
+# P1 baseline: incremental Git publication
+
+Run from an APDS checkout with its Node dependencies installed. Point at a
+Git-SSB (ssbc) checkout with its dependencies installed:
+
+```sh
+node cli/test/git-publication-benchmark.mjs ../ssbc /tmp/p1-report.json
+```
+
+The destination JSON must not already exist. The benchmark creates isolated
+loopback APDS writer and replica stores and a disposable Git-SSB receiver. It
+uses a deterministic 32 MiB binary and ten separate one-line text edits.
+Git-SSB receives normal smart-HTTP pushes; APDS uses the current CLI publish
+path and requires peer confirmation after each publication. Both final cold
+clones must match the expected commit and binary digest and pass `git fsck --full`.
+No production network, application state, or real signing identity participates.
+
+## Dec 18 baseline
+
+See [per-push results, versions, fixture seed and recorded commands](fixtures/git-publication-baseline.json).
+The first push sent a **33,564,940-byte Git payload** in both systems. Across
+ten warm updates:
+
+| Path | Total Git pack bytes |
+| --- | ---: |
+| Current APDS full bundles | 335,663,357 |
+| Git-SSB receiver | 2,860 |
+| Local incremental bundle candidate | 2,860 |
+
+The incremental candidate excludes the verified prior commit with
+`git bundle create <file> refs/heads/main ^<previous>`. This measures pack
+size, not a working APDS incremental format or protocol parity. JSON reports
+bundle, block, index, signed record and TCP counters separately. The APDS
+loopback peer counters describe confirmed replica transfer; the Git-SSB TCP
+counters describe smart HTTP to its receiving sbot, not native SSB replication.
+Do not compare those counters as if the paths were identical. The initial
+clone counters are separate from both push paths.
+
+P1 remains open: specify the versioned artifact contract and dual-format
+reader, then measure actual incremental replica traffic, native SSB peer
+replication and checkpoint/retry/recovery cases before enabling writes.
