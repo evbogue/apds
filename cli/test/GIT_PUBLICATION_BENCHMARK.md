@@ -39,3 +39,16 @@ clone counters are separate from both push paths.
 P1 remains open: specify the versioned artifact contract and dual-format
 reader, then measure actual incremental replica traffic, native SSB peer
 replication and checkpoint/retry/recovery cases before enabling writes.
+
+## Checkpoint boundary probe
+
+```sh
+node cli/test/git-checkpoint-benchmark.mjs > /tmp/checkpoint-report.json
+```
+
+This isolated Git-only probe exercises the earlier byte-budget cutoff and
+generates real bundles across the count boundary. It creates a full checkpoint
+at edit 33 after 32 incremental bundles, removes all earlier bundle files, then
+clones from the new checkpoint and applies edit 34. It verifies the exact head,
+binary digest and `git fsck --full`. This is not an APDS rollout or peer wire
+measurement.

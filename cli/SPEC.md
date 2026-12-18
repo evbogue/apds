@@ -119,7 +119,11 @@ conflict resolution or proposal acceptance must continue using a full bundle.
 For a cold read, walk the signed predecessor links to the closest full
 checkpoint, rejecting cycles or more than 32 consecutive incremental updates.
 Keep the signed history independently available for authorization, even when
-older Git payloads can be skipped. Import the checkpoint and increments in
+older Git payloads can be skipped. An incremental writer starts a full
+checkpoint before emitting a 33rd increment, or sooner if the next candidate
+would make cumulative incremental bundle bytes reach the serialized bytes of
+the last verified checkpoint. The budget excludes indexes and transport
+framing. A writer without reliable sizes falls back to a full bundle. Import the checkpoint and increments in
 order into a staged repository, checking exact prerequisites and advertised
 heads, fast-forward ancestry, and object connectivity. A failed import or
 authorization check must not advance an existing served ref.

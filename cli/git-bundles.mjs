@@ -47,3 +47,19 @@ export function bundlePrerequisites(header) {
   }
   return prerequisites
 }
+
+// Budget serialized Git bundle bytes, excluding transport framing. The writer
+// will derive these lengths from verified manifests, never from peer hints.
+export function checkpointDue(checkpointBytes, incrementBytes, candidateBytes) {
+  const valid = value => Number.isSafeInteger(value) && value > 0
+  requireThat(valid(checkpointBytes) && valid(candidateBytes) &&
+    Array.isArray(incrementBytes) && incrementBytes.length <= maxBundleIncrements &&
+    incrementBytes.every(valid), 'Invalid Git checkpoint budget')
+  if (incrementBytes.length === maxBundleIncrements) return true
+  let remaining = checkpointBytes
+  for (const bytes of incrementBytes) {
+    if (bytes >= remaining) return true
+    remaining -= bytes
+  }
+  return candidateBytes >= remaining
+}
