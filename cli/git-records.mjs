@@ -63,6 +63,13 @@ function validatePinnedHead(head) {
 function validateBundle(bundle) {
   requireThat(bundle && typeof bundle === 'object' && bundle.format === 'andfs-v1' && isBundleId(bundle.id),
     'Invalid bundle reference')
+  // Incremental bundle: prerequisite is the signed base update's commit;
+  // checkpoint names the nearest full bundle for readers missing the chain.
+  if (bundle.base !== undefined) {
+    requireThat(bundle.base && typeof bundle.base === 'object' && isHash(bundle.base.update) &&
+      isCommit(bundle.base.commit) && isBundleId(bundle.base.checkpoint),
+    'Invalid incremental bundle base')
+  }
 }
 
 function validateFields(fields) {

@@ -88,6 +88,18 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$empty_port" node "$cli" clone "$chain_repo"
   --data "$scratch/chain-reader" --peer "ws://127.0.0.1:$empty_port" >"$scratch/chain-cloned"
 test "$(git -C "$scratch/chain-clone" rev-parse HEAD)" = "$chain_commit"
 git -C "$scratch/chain-clone" fsck --full >/dev/null
+# Incremental: C extends B; bundle carries base+checkpoint, chain clones.
+printf 'C\n' >>"$scratch/chain/README.md"
+git -C "$scratch/chain" add .
+git -C "$scratch/chain" -c user.name=Test -c user.email=test@example.invalid commit -q -m C
+chain_commit=$(git -C "$scratch/chain" rev-parse HEAD)
+node "$cli" publish --data "$scratch/chain-node" --source "$scratch/chain" --branch main \
+  --name chain-demo --peer "ws://127.0.0.1:$empty_port" >"$scratch/chain-c"
+cat "$scratch/chain-c"
+ANBOT_APDS_ORIGIN="http://127.0.0.1:$empty_port" node "$cli" clone "$chain_repo" "$scratch/chain-clone2" \
+  --data "$scratch/chain-reader2" --peer "ws://127.0.0.1:$empty_port" >"$scratch/chain-cloned2"
+test "$(git -C "$scratch/chain-clone2" rev-parse HEAD)" = "$chain_commit"
+git -C "$scratch/chain-clone2" fsck --full >/dev/null
 
 # Regression (Dot): hash-correct malformed manifest must not confirm.
 EMPTY_PORT="$empty_port" SCRATCH="$scratch" CLI_ROOT="$cli_root" node --input-type=module <<'NODE'

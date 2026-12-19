@@ -102,15 +102,35 @@ async function materialize(root, selection, directory) {
     typeof update.ref === 'string' && update.ref.startsWith('refs/heads/') &&
     selection.ref === update.ref, 'Invalid update record')
 
-  const bundle = join(directory, 'recover.bundle')
-  await recoverBundle(root, update.bundle.id, bundle)
+  // Incremental bundles unbundle parents first; a missing base record or
+  // bundle throws (pending) and selection never advances past it.
+  const chain = [selectedUpdate]
+  const chainSeen = new Set([selection.updateId])
+  while (chain.at(-1).body.bundle.base) {
+    const baseRef = chain.at(-1).body.bundle.base
+    requireThat(!chainSeen.has(baseRef.update) && chain.length < 32768,
+      'Incremental bundle base chain is cyclic or too long')
+    chainSeen.add(baseRef.update)
+    const base = await readAuthorizedUpdate(read, selection.repoId, author, baseRef.update)
+    requireThat(base.body.type === 'git-update' && base.body.repo?.id === selection.repoId &&
+      base.body.commit === baseRef.commit && base.body.ref === update.ref,
+    'Incremental bundle base does not match the signed update')
+    chain.push(base)
+  }
+  chain.reverse()
   initBare(directory, bare)
   git(bare, 'check-ref-format', update.ref)
-  // Verification in an empty repository rejects prerequisites.
-  git(bare, 'bundle', 'verify', bundle)
-  requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
-    `${update.commit} ${update.ref}`, 'Bundle heads do not match the signed update')
-  git(bare, 'bundle', 'unbundle', bundle)
+  for (const [index, entry] of chain.entries()) {
+    const bundle = join(directory, `recover-${index}.bundle`)
+    await recoverBundle(root, entry.body.bundle.id, bundle)
+    // First (full) bundle verifies in the empty repo; increments verify
+    // once their prerequisite objects are present.
+    git(bare, 'bundle', 'verify', bundle)
+    requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
+      `${entry.body.commit} ${update.ref}`, 'Bundle heads do not match the signed update')
+    git(bare, 'bundle', 'unbundle', bundle)
+    rmSync(bundle, { force: true })
+  }
   requireThat(git(bare, 'cat-file', '-t', update.commit) === 'commit', 'Expected a commit')
   git(bare, 'update-ref', update.ref, update.commit)
   git(bare, 'symbolic-ref', 'HEAD', update.ref)
@@ -172,6 +192,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
   requireThat(!proposal || (previous?.updateId && !mergeParents.length),
     'Accept a proposal on an existing upstream head without --merge-update')
   const work = mkdtempSync(join(root, '.publish-'))
+  let baseRef
   try {
     // Bundle from a private ref so the source branch can move once resolved.
     const snapshot = join(work, 'snapshot.git')
@@ -194,6 +215,10 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       requireThat(!policy || selected.policy === policyId || previous.updateId === policy.base,
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
+      if (!proposal && !mergeParents.length && selected.commit !== commit) {
+        baseRef = { update: previous.updateId, commit: selected.commit,
+          checkpoint: selected.bundle.base?.checkpoint ?? selected.bundle.id }
+      }
       await verifyAcceptedProposal(read, previous.repoId, owner,
         { proposal, previous: previous.updateId, ref, commit, policy: policyId }, identity.author, snapshot)
     } else if (previous) {
@@ -213,7 +238,8 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     }
     git(snapshot, 'update-ref', ref, commit)
     const bundle = join(work, 'source.bundle')
-    git(snapshot, 'bundle', 'create', bundle, ref)
+    if (baseRef) git(snapshot, 'bundle', 'create', bundle, ref, `^${baseRef.commit}`)
+    else git(snapshot, 'bundle', 'create', bundle, ref)
     const bundleId = await storeBundle(root, bundle)
 
     const repoId = previous?.repoId ??
@@ -223,7 +249,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     })
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
-      ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
+      ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId, ...(baseRef ? { base: baseRef } : {}) },
       previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
       mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
     })
@@ -440,7 +466,6 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
         key = JSON.stringify([repoId, selection.ref, selection.updateId])
         bare = await materialize(root, selection, work)
       }
-      rmSync(join(work, 'recover.bundle'), { force: true })
       verified.set(key, bare)
       mkdirSync(repoSelections, { mode: 0o700, recursive: true })
       persist(repoSelections, repoHash + '.json', JSON.stringify(selection), true)

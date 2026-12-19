@@ -188,7 +188,11 @@ export async function pull(store, baseUrl, options = {}) {
   }
 
   async function ensureBundle(update) {
-    const bundleId = update.body.bundle.id
+    let total = await ensureBundleId(update.body.bundle.id)
+    if (update.body.bundle.base?.checkpoint) total += await ensureBundleId(update.body.bundle.base.checkpoint)
+    return total
+  }
+  async function ensureBundleId(bundleId) {
     let fetched = 0
     let manifestBytes = await store.getBlock(bundleId, maxManifest)
     if (manifestBytes === undefined) {

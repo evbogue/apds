@@ -843,7 +843,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
     try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
     const deps = [body.repo?.id, body.previous, body.policy, body.proposal,
       body.previousPolicy, body.base, ...(body.mergeParents ?? []),
-      body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update,
+      body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update, body.bundle?.base?.update,
       body.forkOf?.id, body.forkOf?.update]
     for (const dep of deps.filter(Boolean)) {
       if (!seen.has(dep)) { queue.push(dep); if (body.type === 'git-update' || body.type === 'git-writers') required.add(dep) }
@@ -857,7 +857,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
     let body
     try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
     if (body.type !== 'git-update') continue
-    const bundle = body.bundle.id
+    for (const bundle of [body.bundle.id, body.bundle.base?.checkpoint].filter(Boolean)) {
     const manifestBytes = await store.getBlock(bundle, maxManifest)
     requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
     const manifest = validateManifest(manifestBytes)
@@ -869,6 +869,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
         return [chunk, chunkBytes]
       }))]) {
       if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
+    }
     }
   }
   return pushToPeers(peers, { records, blocks, repo: recordPath(repoId), update: recordPath(updateId) })
