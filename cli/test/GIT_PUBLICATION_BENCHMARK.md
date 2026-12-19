@@ -71,3 +71,23 @@ The writer then stops and the replica drops blocks exclusive to the older
 bundles while keeping signed records. A third APDS store pulls from that
 replica. The benchmark checks the exact ref, binary digest, and Git object
 integrity against the Git-SSB clone and records the cold recovery traffic.
+
+The Dec 19 isolated run matched Git-SSB at 2,860 Git payload bytes across
+the first ten edits. APDS stored 5,100 new block bytes on its replica and
+used 65,710 bytes across both TCP directions. Git-SSB used 17,320 bytes
+across both directions. The two counters cover different protocol paths.
+
+| APDS operation | Git payload | TCP bytes, both directions | Verified pull time |
+| --- | ---: | ---: | ---: |
+| Initial checkpoint | 33,564,940 B | 33,583,812 B | 2.94 s |
+| Edit 32, final increment before rotation | 288 B | 25,351 B | 4.90 s |
+| Edit 33, replacement checkpoint | 33,573,360 B | 33,615,523 B | 3.03 s |
+| Edit 34, first increment after rotation | 288 B | 26,689 B | 1.79 s |
+
+With the writer offline and 194 old blocks removed from the replica, a fresh
+third store recovered edit 34 over 33,616,892 TCP bytes. The recovered ref
+was `9ea141e573c9e4788b2633bc51588598caa8b0a1`. Both cold clones passed the
+binary digest and `git fsck --full` checks. The run started from the writer
+patch in a worktree based on `b7b7547`, which is the HEAD recorded in the raw
+report. A separate writer regression checks full fallback when a merge
+candidate declares multiple prerequisites.
