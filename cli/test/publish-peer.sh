@@ -36,7 +36,7 @@ git -C "$scratch/source" -c user.name=Test -c user.email=test@example.invalid co
 commit=$(git -C "$scratch/source" rev-parse HEAD)
 
 # Publish announces to the empty peer relay, which auto-pulls the bundle
-# from this socket and confirms it can serve update+complete bundle.
+# from this socket and confirms the materialized ref and commit.
 node "$cli" publish --data "$scratch/node" --source "$scratch/source" --branch main \
   --name peer-demo --peer "ws://127.0.0.1:$peer_port" >"$scratch/published"
 cat "$scratch/published"
@@ -88,6 +88,29 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$empty_port" node "$cli" clone "$chain_repo"
   --data "$scratch/chain-reader" --peer "ws://127.0.0.1:$empty_port" >"$scratch/chain-cloned"
 test "$(git -C "$scratch/chain-clone" rev-parse HEAD)" = "$chain_commit"
 git -C "$scratch/chain-clone" fsck --full >/dev/null
+
+# A correctly signed historical update and a mismatched advertised commit
+# must not receive exact-ref confirmation for the active branch.
+EMPTY_PORT="$empty_port" SCRATCH="$scratch" node --input-type=module <<'NODE'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+const read = name => JSON.parse(readFileSync(join(process.env.SCRATCH, name)))
+const hash = id => Buffer.from(id, 'base64').toString('base64url')
+const old = read('chain-a')
+const current = read('chain-b')
+const check = (update, commit) => new Promise((resolve, reject) => {
+  const socket = new WebSocket('ws://127.0.0.1:' + process.env.EMPTY_PORT + '/andfs/peer')
+  socket.onopen = () => socket.send(JSON.stringify({
+    op: 'confirm', repo: hash(update.repoId), update: hash(update.updateId), ref: 'refs/heads/main', commit
+  }))
+  socket.onmessage = event => { socket.close(); resolve(JSON.parse(event.data)) }
+  socket.onerror = reject
+})
+assert.equal((await check(old, old.commit)).confirmed, false)
+assert.deepEqual((await check(current, old.commit)).missing, ['signed-ref-mismatch'])
+assert.equal((await check(current, current.commit)).confirmed, true)
+NODE
 
 # Regression (Dot): hash-correct malformed manifest must not confirm.
 EMPTY_PORT="$empty_port" SCRATCH="$scratch" CLI_ROOT="$cli_root" node --input-type=module <<'NODE'

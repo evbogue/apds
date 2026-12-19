@@ -215,8 +215,8 @@ export async function writeGitRecord(root, identity, fields, body = '') {
   return record.id
 }
 
-export async function readGitRecord(root, author, id) {
-  const bytes = await createFsStore(root).getRecord(id)
+export async function readGitRecord(root, author, id, store = createFsStore(root)) {
+  const bytes = await store.getRecord(id)
   requireThat(bytes, 'Invalid record')
   const record = parseJson(bytes)
   requireThat(record?.id === id, 'Invalid record')
@@ -226,8 +226,8 @@ export async function readGitRecord(root, author, id) {
 // The author claimed by a stored record, without verifying it. Serving
 // uses this to find the repository's publisher key, then verifies the
 // record against that key; signing still uses the local identity.
-export async function readRecordAuthor(root, id) {
-  const bytes = await createFsStore(root).getRecord(id)
+export async function readRecordAuthor(root, id, store = createFsStore(root)) {
+  const bytes = await store.getRecord(id)
   requireThat(bytes, 'Invalid record')
   return recordAuthor(parseJson(bytes))
 }
@@ -262,8 +262,7 @@ export async function listVerifiedPosts(root) {
   return verified
 }
 
-function bundleFileSystem(root) {
-  const store = createFsStore(root)
+function bundleFileSystem(store) {
   return createAndFS({
     store: {
       get: id => store.getBlock(id, MAX_MANIFEST),
@@ -274,14 +273,14 @@ function bundleFileSystem(root) {
 
 export async function storeBundle(root, path) {
   const input = Readable.toWeb(createReadStream(path))
-  const { manifestHash } = await bundleFileSystem(root).add(input)
+  const { manifestHash } = await bundleFileSystem(createFsStore(root)).add(input)
   return manifestHash
 }
 
-export async function recoverBundle(root, id, path) {
+export async function recoverBundle(root, id, path, store = createFsStore(root)) {
   const file = await open(path, 'wx', 0o600)
   try {
-    await pipeline(bundleFileSystem(root).read(id), file.createWriteStream())
+    await pipeline(bundleFileSystem(store).read(id), file.createWriteStream())
   } catch (error) {
     await file.close()
     await unlink(path)

@@ -20,3 +20,25 @@ the stale proposal, and verifies clone and binary integrity on a third
 relay after the first relay and writer have stopped.
 
 The companion resume test opens a repository hash and a historical update hash. With the writer offline, it caches a chunk on disk, exits Chromium, removes that chunk from both replicas, and resumes from a second replica using the same browser profile. It compares the binary payload and runs Git object verification on the downloaded bundle.
+
+## Incremental peer checkpoint and browser export
+
+Run with the built ANProto App checkout and its Playwright Chromium:
+
+```sh
+node cli/test/peer-checkpoint.mjs /absolute/path/to/ANProto-app
+```
+
+The fixture publishes 32 increments through `publish --peer`, disconnects
+the publisher after the replacement checkpoint manifest reaches the replica,
+and checks that ordinary Git still sees the previous ref. It then retries the
+same signed update, resumes incremental publication, and clones from a replica
+with the older payloads removed. A subsequent full publication rolls the
+repository back to the full-write format. Chromium downloads that signed full
+checkpoint with the writer offline. Git verifies its exact commit, binary
+contents, and object integrity. The fixture uses disposable loopback stores
+and identities throughout.
+
+Omit the App checkout argument to run the Git and peer portion alone. Direct
+bundle download for an incremental update still requires a browser export
+path that can turn the verified chain into a standalone bundle.

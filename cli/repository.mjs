@@ -71,9 +71,9 @@ function readState(root, name) {
   return bytes && parseJson(bytes)
 }
 
-async function validateRepository(root, repoId) {
-  const author = await readRecordAuthor(root, repoId)
-  const repo = await readGitRecord(root, author, repoId)
+async function validateRepository(root, repoId, store) {
+  const author = await readRecordAuthor(root, repoId, store)
+  const repo = await readGitRecord(root, author, repoId, store)
   requireThat(repo?.anbot === 1 && repo.type === 'git-repo' &&
     typeof repo.name === 'string', 'Invalid repository record')
   return author
@@ -90,11 +90,11 @@ function readBundlePrerequisites(bundle) {
   }
 }
 
-async function materialize(root, selection, directory) {
-  const author = await validateRepository(root, selection.repoId)
+async function materialize(root, selection, directory, store = createFsStore(root)) {
+  const author = await validateRepository(root, selection.repoId, store)
   const bare = join(directory, 'serve.git')
   if (selection.updateId == null) {
-    const repo = await readGitRecord(root, author, selection.repoId)
+    const repo = await readGitRecord(root, author, selection.repoId, store)
     const ref = selection.ref ?? repo.defaultRef ?? 'refs/heads/master'
     requireThat(ref === (repo.defaultRef ?? ref) && ref.startsWith('refs/heads/'),
       'Invalid empty repository ref')
@@ -103,7 +103,6 @@ async function materialize(root, selection, directory) {
     git(bare, 'symbolic-ref', 'HEAD', ref)
     return bare
   }
-  const store = createFsStore(root)
   const read = id => readSignedGitRecord(store, id)
   const selectedUpdate = await readAuthorizedUpdate(read, selection.repoId, author, selection.updateId)
   const { body: update } = selectedUpdate
@@ -120,7 +119,7 @@ async function materialize(root, selection, directory) {
   git(bare, 'check-ref-format', update.ref)
   for (const [index, { body }] of plan.entries()) {
     const bundle = join(directory, 'recover-' + index + '.bundle')
-    await recoverBundle(root, body.bundle.id, bundle)
+    await recoverBundle(root, body.bundle.id, bundle, store)
     try {
       const prerequisites = readBundlePrerequisites(bundle)
       const incremental = body.bundle.format === incrementalBundleFormat
@@ -424,9 +423,8 @@ export async function selectedRepository(root, verified) {
   return selectedRepositoryById(root, recordPath(selection.repoId), verified)
 }
 
-export async function selectedRepositoryById(root, repoHash, verified, { allowFallback = true } = {}) {
+export async function selectedRepositoryById(root, repoHash, verified, { allowFallback = true, store = createFsStore(root) } = {}) {
   requireThat(/^[A-Za-z0-9_-]{43}$/.test(repoHash), 'Invalid repository hash')
-  const store = createFsStore(root)
   let repoRecord
   for await (const record of store.publicRecords()) {
     if (recordPath(record.id) === repoHash && await peekRecordType(record.content) === 'git-repo') {
@@ -489,7 +487,7 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
     let work = mkdtempSync(join(cache, 'publication-'))
     try {
       try {
-        bare = await materialize(root, selection, work)
+        bare = await materialize(root, selection, work, store)
       } catch (error) {
         if (!allowFallback || !knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
         rmSync(work, { recursive: true, force: true })
@@ -499,7 +497,7 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
         policies = policyId ? await readWriterPolicies(read, repoId, owner, policyId) : new Map()
         policy = policies.get(policyId)
         key = JSON.stringify([repoId, selection.ref, selection.updateId])
-        bare = await materialize(root, selection, work)
+        bare = await materialize(root, selection, work, store)
       }
       rmSync(join(work, 'recover.bundle'), { force: true })
       verified.set(key, bare)

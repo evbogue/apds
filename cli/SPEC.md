@@ -129,16 +129,25 @@ the checkpoint and increments in order into a staged repository, checking exact 
 heads, fast-forward ancestry, and object connectivity. A failed import or
 authorization check must not advance an existing served ref.
 
-Writers produce full bundles by default. In an isolated trial, use
-`apds publish --incremental` and replicate with a Node CLI pull. The
-publisher rejects `--peer` with this flag because the relay confirmation
-path checks block completeness. Omitting `--incremental` on the next
-advance writes a full checkpoint. Node CLI pull may select an incremental
-tip only through the Git materialization verifier. Block-only and browser
-readers skip this format. A block-completeness-only replica must withhold confirmation rather
-than claim an incremental tip can be served. Before enabling per-repository
-writes, require a complete importer on the serving path, a verified reader for
-all supported destinations and a full-checkpoint rollback path.
+Writers produce full bundles by default. Use `apds publish --incremental`
+to enable incremental writes for that publication. Omitting the flag on the
+next advance writes a full checkpoint. Node CLI pull selects incremental tips
+through the Git materialization verifier. Block-only and browser readers use
+full checkpoints.
+
+With `--peer`, the publisher sends the signed dependency records and the
+required payloads. The receiving relay stages the requested update using the
+same materializer as the Git reader and replies with its exact repository,
+update ID, ref, and commit. The publisher requires those values to match the
+signed update. For mixed histories, the payload transfer begins at the most
+recent checkpoint while all signed authorization records remain available.
+Peers that return only block completeness cannot acknowledge an exact publish.
+
+If transfer or confirmation fails after the local update was stored, retry the
+same record with `apds publish --data DIR --retry-update ID --peer WS_URL`.
+The retry requires the locally selected update and reuses its original signed
+record and blocks. It does not create a revision. A serving Git reader keeps
+its last verified ref while an incomplete newer update is pending.
 
 ## AndFS bundle storage
 

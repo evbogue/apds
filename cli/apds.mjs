@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { bundlePayloadPlan, incrementalBundleFormat } from './git-bundles.mjs'
 import { execFileSync, spawn } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -44,6 +45,7 @@ const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
   apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--incremental] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
+  apds publish --data DIR --retry-update ID --peer WS_URL [--peer WS_URL ...]
   apds fork    --data DIR --source CHECKOUT --branch BRANCH --upstream HASH --upstream-update ID --upstream-commit SHA [--name NAME] [--identity-data DIR] [--peer WS_URL ...]
   apds propose --data DIR --upstream HASH --upstream-update ID --upstream-commit SHA --fork HASH --fork-update ID --fork-commit SHA [--identity-data DIR] [--peer WS_URL ...]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
@@ -825,6 +827,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
   // previous/merge-parent chain, policy/proposal references. A peer
   // confirming only B cannot clone when A was never announced.
   const records = []
+  const updates = new Map()
   const seen = new Set()
   const queue = [...new Set(recordIds.filter(Boolean))]
   const required = new Set(queue)
@@ -841,6 +844,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
     records.push(record)
     let body
     try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
+    if (body.type === 'git-update') updates.set(id, { record, body })
     const deps = [body.repo?.id, body.previous, body.policy, body.proposal,
       body.previousPolicy, body.base, ...(body.mergeParents ?? []),
       body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update,
@@ -849,15 +853,26 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
       if (!seen.has(dep)) { queue.push(dep); if (body.type === 'git-update' || body.type === 'git-writers') required.add(dep) }
     }
   }
-  const update = records.find(record => record.id === updateId)
-  requireThat(update, 'Missing local record ' + updateId)
+  const selected = updates.get(updateId)
+  requireThat(selected, 'Peer confirmation requires a signed Git update')
+  const { ref, commit } = selected.body
+  const history = [...updates.values()]
+  const mixed = history.some(({ body }) =>
+    body.repo.id === repoId && body.bundle.format === incrementalBundleFormat)
+  const payloads = mixed
+    ? [...await bundlePayloadPlan(selected, id => {
+        const entry = updates.get(id)
+        requireThat(entry, 'Missing local Git bundle predecessor')
+        return entry
+      }), ...history.filter(({ body }) => body.repo.id !== repoId)]
+    : history
   const blocks = []
   const blockSeen = new Set()
-  for (const record of records) {
-    let body
-    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
-    if (body.type !== 'git-update') continue
+  const bundleByUpdate = new Map()
+  for (const { record, body } of payloads) {
     const bundle = body.bundle.id
+    bundleByUpdate.set(record.id, bundle)
+    if (blockSeen.has(bundle)) continue
     const manifestBytes = await store.getBlock(bundle, maxManifest)
     requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
     const manifest = validateManifest(manifestBytes)
@@ -871,7 +886,7 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
       if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
     }
   }
-  return pushToPeers(peers, { records, blocks, repo: recordPath(repoId), update: recordPath(updateId) })
+  return pushToPeers(peers, { records, blocks, bundleByUpdate, repo: recordPath(repoId), update: recordPath(updateId), ref, commit })
 }
 
 async function main() {
@@ -906,7 +921,7 @@ async function main() {
     Object.assign(options, {
       source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
       'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' },
-      incremental: { type: 'boolean' },
+      incremental: { type: 'boolean' }, 'retry-update': { type: 'string' },
       peer: { type: 'string', multiple: true }
     })
   }
@@ -1438,8 +1453,19 @@ async function main() {
     return
   }
 
-  requireThat(!values.incremental || !values.peer?.length,
-    '--incremental requires a Git-verifying pull replica. Omit --peer.')
+  if (values['retry-update']) {
+    requireThat(values.peer?.length && !values.source && !values.branch && !values.incremental &&
+      !values['merge-update'] && !values['accept-proposal'],
+    'Use --retry-update with --data and --peer')
+    const selected = await createFsStore(root).getSelection()
+    requireThat(selected?.updateId && recordPath(selected.updateId) === peerRepoId(values['retry-update']),
+    'Retry must name the locally selected update')
+    const { repoId, updateId } = selected
+    const peers = await replicateToPeers(root, values.peer, [repoId, updateId], repoId, updateId)
+    const { commit } = peers.find(peer => peer.confirmed)
+    console.log(JSON.stringify({ repoId, updateId, commit, cloneUrl: baseUrl + clonePath(repoId), peers }))
+    return
+  }
   requireThat(values.source && values.branch, '--source and --branch are required')
   const source = realpathSync(checkoutRoot(realpathSync(values.source)))
   const fromSource = relative(source, root)

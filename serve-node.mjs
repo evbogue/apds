@@ -102,7 +102,7 @@ server.on('upgrade', (request, socket, head) => {
   if (new URL(request.url, 'http://relay.invalid').pathname === '/andfs/peer') {
     gitPeers.handleUpgrade(request, socket, head, ws => {
       ws.on('error', error => console.error('[git peer] WebSocket failed', error))
-      attachGitPeer(ws, apds, andfsBlocks, relay.publishRecord)
+      attachGitPeer(ws, apds, andfsBlocks, relay.publishRecord, APDS_DATA_DIR)
     })
     return
   }

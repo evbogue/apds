@@ -47,9 +47,9 @@ async function openPeer(address) {
   const socket = new WebSocket(url)
   socket.binaryType = 'arraybuffer'
 
-  function exchange(event, start) {
+  function exchange(event, start, timeoutMs = 8000) {
     return new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => fail(new Error('Peer request timed out')), 8000)
+      const timeout = setTimeout(() => fail(new Error('Peer request timed out')), timeoutMs)
       function cleanup() {
         clearTimeout(timeout)
         socket.removeEventListener(event, receive)
@@ -84,14 +84,13 @@ async function openPeer(address) {
   }
   async function sendJson(payload) {
     requireThat(socket.readyState === WebSocket.OPEN, 'WebSocket peer disconnected')
-    const result = await exchange('message', () => socket.send(
-      typeof payload === 'string' || payload instanceof Uint8Array ? payload : JSON.stringify(payload)))
+    const result = await exchange('message', () => socket.send(JSON.stringify(payload)), 60000)
     requireThat(typeof result === 'string' && result.length <= 4 * 1024 * 1024, 'Invalid peer reply')
     const reply = JSON.parse(result)
     requireThat(!reply.error, reply.error || 'Peer request failed')
     return reply
   }
-  async function announce(records, byHash) {
+  async function announce(records, byHash, bundles) {
     requireThat(socket.readyState === WebSocket.OPEN, 'WebSocket peer disconnected')
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => fail(new Error('Peer announce timed out')), 60000)
@@ -128,7 +127,7 @@ async function openPeer(address) {
       socket.addEventListener('message', receive)
       socket.addEventListener('close', closed, { once: true })
       socket.addEventListener('error', closed, { once: true })
-      socket.send(JSON.stringify({ op: 'announce', records }))
+      socket.send(JSON.stringify({ op: 'announce', records, bundles }))
     })
   }
   return { request, sendJson, announce, address,
@@ -256,10 +255,9 @@ export async function withGitPeers(addresses, operation) {
 
 // Announce signed records to each peer; the relay auto-pulls the bundle
 // manifest+chunks from this socket (AFS1RQ requests), then we require a
-// confirm that it can serve the exact update + complete bundle. If the
-// pull left gaps, fall back to pushing the missing blocks directly.
+// confirmation of the exact materialized update, ref and commit.
 // Throws when no peer confirms, naming every failure.
-export async function pushToPeers(addresses, { records, blocks, repo, update }) {
+export async function pushToPeers(addresses, { records, blocks, bundleByUpdate, repo, update, ref, commit }) {
   requireThat(addresses?.length > 0 && addresses.length <= 16, 'Configure one to sixteen APDS peers')
   const byHash = new Map(blocks.map(block => [block.hash, block.bytes]))
   const results = []
@@ -270,27 +268,18 @@ export async function pushToPeers(addresses, { records, blocks, repo, update }) 
       const pulled = []
       for (let offset = 0; offset < records.length; offset += 16) {
         const batch = records.slice(offset, offset + 16)
-        const announced = await peer.announce(batch, byHash)
+        const bundles = batch.map(record => bundleByUpdate.get(record.id)).filter(Boolean)
+        const announced = await peer.announce(batch, byHash, bundles)
         requireThat(Array.isArray(announced.announced) &&
           batch.every(record => announced.announced.includes(record.id)),
           'Peer did not announce every record')
         pulled.push(...(announced.pulled ?? []))
       }
-      let confirmation = await peer.sendJson({ op: 'confirm', repo, update })
-      if (!confirmation.confirmed) {
-        for (const { hash, bytes } of blocks) {
-          const frame = new Uint8Array(49 + bytes.length)
-          frame.set(new TextEncoder().encode('AFS1BK' + hash))
-          frame.set(bytes, 49)
-          const stored = await peer.sendJson(frame)
-          requireThat(stored.stored === hash, 'Peer did not store block ' + hash)
-        }
-        confirmation = await peer.sendJson({ op: 'confirm', repo, update })
-      }
-      requireThat(confirmation.confirmed === true,
-        'Peer cannot serve the complete bundle: ' + (confirmation.missing ?? []).join(', '))
-      results.push({ peer: address, confirmed: true, bundle: confirmation.bundle,
-        blocks: confirmation.blocks, pulled })
+      const confirmation = await peer.sendJson({ op: 'confirm', repo, update, ref, commit })
+      requireThat(confirmation.confirmed === true && confirmation.repo === repo &&
+        confirmation.update === update && confirmation.ref === ref && confirmation.commit === commit,
+      'Peer did not verify the exact Git ref: ' + (confirmation.missing ?? []).join(', '))
+      results.push({ peer: address, confirmed: true, ref, commit, bundle: confirmation.bundle, blocks: confirmation.blocks, pulled })
     } catch (error) {
       results.push({ peer: address, confirmed: false, error: error.message })
     } finally {
