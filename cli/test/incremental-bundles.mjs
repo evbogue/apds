@@ -8,10 +8,10 @@ import { join } from 'node:path'
 
 import { bundlePayloadPlan, bundlePrerequisites, fullBundleFormat, incrementalBundleFormat, maxBundleIncrements } from '../git-bundles.mjs'
 import { createGitRecord } from '../git-records.mjs'
-import { gitEnv, repositoryAtUpdate } from '../repository.mjs'
+import { gitEnv, publish, repositoryAtUpdate } from '../repository.mjs'
 import { withGitPeers } from '../peer-git.mjs'
 import { pullFromPeer } from '../sync-loop.mjs'
-import { createFsStore, loadIdentity, storeBundle, writeGitRecord } from '../storage.mjs'
+import { createFsStore, loadIdentity, readGitRecord, storeBundle, writeGitRecord } from '../storage.mjs'
 
 const ref = 'refs/heads/main'
 const hash = 'I'.repeat(43) + '='
@@ -290,6 +290,26 @@ try {
   assert.equal(git(pinned.bare, 'rev-parse', ref), genesis)
   assert.equal(git(pinned.bare, 'show', ref + ':note'), 'genesis')
   git(pinned.bare, 'fsck', '--full')
+  // A tiny checkpoint followed by a larger candidate must rotate before
+  // the count limit, even when the publisher requested incremental writes.
+  const budgetSource = join(scratch, 'budget-source')
+  const budgetState = join(scratch, 'budget-state')
+  await mkdir(budgetState)
+  const budgetIdentity = await loadIdentity(budgetState, true)
+  git(scratch, 'init', '-q', '-b', 'main', '--object-format=sha1', budgetSource)
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-qm', 'tiny checkpoint')
+  const publishBudget = () => publish(budgetState, budgetIdentity, budgetSource, 'main',
+    'byte-budget', undefined, undefined, [], undefined, { incremental: true })
+  const budgetBase = await publishBudget()
+  await writeFile(join(budgetSource, 'fixture'), Buffer.from(Array.from({ length: 2048 }, (_, i) => i % 251)))
+  git(budgetSource, 'add', 'fixture')
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-qm', 'candidate larger than checkpoint')
+  const rotated = await publishBudget()
+  const budgetHead = await readGitRecord(budgetState, budgetIdentity.author, rotated.updateId)
+  assert.equal(budgetHead.previous, budgetBase.updateId)
+  assert.equal(budgetHead.bundle.format, fullBundleFormat)
   console.log('Incremental reading: restart, corruption recovery, revoked writer, full-write rollback, HTTP clone/fetch, and offline archive passed')
 } finally {
   for (const relay of relays) relay.kill()
