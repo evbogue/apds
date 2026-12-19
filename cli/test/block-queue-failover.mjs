@@ -19,6 +19,7 @@ const run = promisify(execFile)
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const cli = join(root, 'cli/apds.mjs')
 const worker = process.argv[2] === '--publisher'
+const relayOnly = process.argv[2] === '--relay-only'
 
 if (worker) {
   const { relay, room, repo, records, drop } = JSON.parse(process.argv[3])
@@ -65,11 +66,11 @@ async function exercise() {
     child.kill()
     await exited
   }
-  const relay = async name => {
+  const relay = async (name, origins = '') => {
     const directory = join(scratch, name)
     const child = spawn(process.execPath, [join(root, 'serve-node.mjs')], {
       env: { ...process.env, APDS_DATA_DIR: directory, APDS_HOST: '127.0.0.1',
-        APDS_PORT: '0', APDS_PEER: '', APDS_BLOCK_ORIGINS: '' },
+        APDS_PORT: '0', APDS_PEER: '', APDS_BLOCK_ORIGINS: origins },
       stdio: ['ignore', 'pipe', 'inherit']
     })
     children.push(child)
@@ -139,6 +140,31 @@ async function exercise() {
     const [first, drop] = manifest.chunks
     const records = await Promise.all([head.repoId, checkpoint.updateId, head.updateId]
       .map(async id => JSON.parse(Buffer.from(await sourceStore.getRecord(id)))))
+
+    if (relayOnly) {
+      const replica = await relay('background', source.url)
+      for (const record of records) {
+        const response = await fetch(replica.url + '/records', { method: 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record) })
+        assert.ok(response.ok, await response.text())
+      }
+      let stored = []
+      for (let attempt = 0; attempt < 100; attempt++) {
+        stored = await readdir(join(replica.directory, 'andfs-blocks'))
+        if ([fields.bundle.id, ...manifest.chunks].every(id => stored.includes(id))) break
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      assert.ok([fields.bundle.id, ...manifest.chunks].every(id => stored.includes(id)))
+      await stop(source.child)
+      const target = join(scratch, 'background-clone')
+      await run(process.execPath, [cli, 'clone', repo, target, '--data', join(scratch, 'background-state'),
+        '--peer', replica.url.replace('http:', 'ws:')], { env: { ...process.env, ANBOT_APDS_ORIGIN: replica.url } })
+      assert.equal(await git('-C', target, 'rev-parse', 'HEAD'), head.commit)
+      assert.deepEqual(await readFile(join(target, 'increment.bin')), added)
+      await git('-C', target, 'fsck', '--full')
+      console.log('PASS: relay recovered an incremental chain over HTTP from signed records alone')
+      return
+    }
 
     const cert = join(scratch, 'cert.pem'), key = join(scratch, 'key.pem')
     await run('openssl', ['req', '-new', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',

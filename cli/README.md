@@ -221,6 +221,8 @@ metadata stores retain the context needed to verify bundles and media.
 The Git reader advances its ref only after materializing the signed commit.
 Run `node cli/test/block-queue-failover.mjs` to exercise WebSocket and
 HTTPS recovery after a real Trystero disconnect in an isolated fixture.
+Pass `--relay-only` to verify background recovery from a configured HTTP
+origin after the relay receives only the signed Git records.
 
 Trystero sync preserves the signing, moderation, local follow rules, and
 publication checks used by HTTP sync. It transfers signed social records
