@@ -14,6 +14,9 @@ import { verifyGitRecord } from '../git-records.mjs'
 import { recordAuthor, recordPath } from '../core.mjs'
 import { loadIdentity } from '../storage.mjs'
 
+const appCheckout = process.argv[2] && resolve(process.argv[2])
+const exportOnly = process.argv[3] === '--export-only'
+if (exportOnly && !appCheckout) throw Error('Browser export requires a built ANProto App checkout')
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const cli = join(root, 'cli/apds.mjs')
 const run = promisify(execFile)
@@ -70,7 +73,7 @@ async function readRecord(port, id) {
   return response.text()
 }
 
-try {
+async function exercise() {
   const writer = await relay('writer-relay')
   const replica = await relay('replica-relay')
   const source = join(fixture, 'source')
@@ -109,7 +112,7 @@ try {
   }
   const bundles = []
   let current
-  for (let step = 0; step <= maxBundleIncrements; step++) {
+  for (let step = 0; step <= (exportOnly ? 1 : maxBundleIncrements); step++) {
     const commit = await revise(step)
     current = await publish(ws(replica.port))
     assertReceipt(current, commit)
@@ -124,6 +127,12 @@ try {
   const gitUrl = origin(gate) + '/git/' + repo + '.git'
   const served = () => git('ls-remote', gitUrl, 'refs/heads/main').split(/\s+/)[0]
   assert.equal(served(), current.commit)
+
+  if (exportOnly) {
+    await stop(writer.child)
+    await browserExports(replica, gate, repo, binary, [['incremental', current, current.commit]])
+    return
+  }
 
   const checkpointCommit = await revise(maxBundleIncrements + 1)
   const proxy = new WebSocketServer({ host: '127.0.0.1', port: 0 })
@@ -189,7 +198,13 @@ try {
   assert.equal(served(), rollbackCommit)
   console.log('PASS: exact peer ref, interrupted checkpoint, same-record retry, pruned cold recovery, and full-write rollback')
 
-  const appCheckout = process.argv[2] && resolve(process.argv[2])
+  await browserExports(replica, gate, repo, binary, [
+    ['incremental', increment, incrementCommit],
+    ['rollback', rollback, rollbackCommit]
+  ])
+}
+
+async function browserExports(replica, gate, repo, binary, revisions) {
   if (appCheckout) {
     const { chromium } = await import(pathToFileURL(join(appCheckout, 'shared/node_modules/playwright/index.mjs')))
     const appPort = await freePort()
@@ -203,10 +218,7 @@ try {
       await page.route('**/*', route => [app, origin(replica.port)].includes(new URL(route.request().url()).origin)
         ? route.continue() : route.abort())
       await page.routeWebSocket('**/*', route => route.close())
-      for (const [kind, revision, commit] of [
-        ['incremental', increment, incrementCommit],
-        ['rollback', rollback, rollbackCommit]
-      ]) {
+      for (const [kind, revision, commit] of revisions) {
         const pin = 'update:' + recordPath(revision.updateId)
         await page.goto(app + '/#git/' + repo + '?' + new URLSearchParams({ rev: pin }))
         await page.getByRole('link', { name: 'Permalink at commit ' + commit }).waitFor()
@@ -226,6 +238,10 @@ try {
       await browser.close()
     }
   }
+}
+
+try {
+  await exercise()
 } finally {
   await Promise.all(services.map(stop))
   await rm(fixture, { recursive: true, force: true })

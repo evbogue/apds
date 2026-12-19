@@ -39,7 +39,14 @@ downloads both the pinned incremental revision and the full rollback checkpoint.
 The incremental export uses the replica's verified Git objects to produce a
 standalone bundle with its own HEAD. Plain `git clone` checks out the incremental
 commit even though the published ref has advanced. Both exports are checked
-for exact commits, binary contents, and Git object integrity. The fixture uses disposable loopback stores
-and identities throughout.
+for exact commits, binary contents, and Git object integrity. The fixture uses
+disposable loopback stores and identities throughout.
 
 Omit the App checkout argument to run the Git and peer portion alone.
+
+For a shorter test that exports the current incremental tip before any newer
+full checkpoint exists:
+
+```sh
+node cli/test/peer-checkpoint.mjs /absolute/path/to/ANProto-app --export-only
+```
