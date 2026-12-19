@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -64,7 +65,11 @@ async function startRelay(folder) {
     try {
       const r = await fetch(origin + '/records?after=0', { signal: AbortSignal.timeout(1000) })
       await r.body?.cancel()
-      if (r.ok) return { port, origin }
+      if (r.ok) return { port, origin, stop: async () => {
+        const exited = once(relay, 'exit')
+        relay.kill()
+        await exited
+      } }
     } catch { /* Wait for the disposable relay. */ }
     await new Promise(resolve => setTimeout(resolve, 100))
   }
@@ -78,7 +83,8 @@ async function localBundle(name, ...revisions) {
 }
 
 try {
-  const { port, origin } = await startRelay(data)
+  const writer = await startRelay(data)
+  const { port, origin } = writer
   process.env.ANBOT_APDS_ORIGIN = origin
   await mkdir(node)
   git(scratch, 'init', '-q', '-b', 'main', '--object-format=sha1', source)
@@ -101,10 +107,22 @@ try {
   await assert.rejects(createGitRecord(identity, { ...fields(incrementalBundleFormat, incrementBundle, checkpoint), proposal: hash }), /predecessor/)
   const repoId = await writeGitRecord(node, identity, { anbot: 1, type: 'git-repo', name: 'p1-local', defaultRef: ref })
   const repoHash = Buffer.from(repoId, 'base64').toString('base64url')
-  const write = (commit, previous, bundle, signer = identity) =>
+  const write = (commit, previous, bundle, signer = identity, policy) =>
     writeGitRecord(node, signer, { anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
-      ref, objectFormat: 'sha1', commit, previous, bundle })
+      ref, objectFormat: 'sha1', commit, previous, bundle, ...(policy && { policy }) })
   const r0 = await write(genesis, null, { format: fullBundleFormat, id: genesisBundle })
+  const archive = await startRelay(join(scratch, 'archive'))
+  const archiveState = join(scratch, 'archive-state')
+  await mkdir(archiveState)
+  process.env.ANBOT_APDS_ORIGIN = archive.origin
+  try {
+    await withGitPeers(['ws://127.0.0.1:' + port], async peers => {
+      const transport = await peers.transport(repoHash)
+      assert.equal((await pullFromPeer(archiveState, undefined, {
+        transport, expectedRepo: repoHash
+      })).updateId, r0)
+    })
+  } finally { process.env.ANBOT_APDS_ORIGIN = origin }
   const r1 = await write(checkpoint, r0, { format: fullBundleFormat, id: checkpointBundle })
   const r2 = await write(head, r1, { format: incrementalBundleFormat, id: incrementBundle, baseCommit: checkpoint })
 
@@ -124,38 +142,69 @@ try {
   const old = await read(r1, 'legacy-checkpoint')
   assert.equal(old.commit, checkpoint)
 
-  // A separate APDS instance discovers the signed update over WebSocket.
-  // Verify failed transfer leaves no selection; retry fetches only missing
-  // checkpoint/increment blocks, never the pre-checkpoint manifest.
-  const replica = await startRelay(join(scratch, 'replica'))
+  // Begin with a cold replica, interrupt the transfer once its checkpoint
+  // is durable, then restart APDS and reconnect with the same on-disk stores.
+  const replicaData = join(scratch, 'replica')
+  let replica = await startRelay(replicaData)
   const replicaState = join(scratch, 'replica-state')
   await mkdir(replicaState)
-  process.env.ANBOT_APDS_ORIGIN = replica.origin
-  try {
-    await withGitPeers(['ws://127.0.0.1:' + port], async peers => {
-      const transport = await peers.transport(repoHash)
-      const attempted = []
-      let withhold = true
-      const observe = { ...transport, async block(id) {
-        attempted.push(id)
-        if (id === incrementBundle && withhold) throw Error('Fixture withheld increment')
-        return transport.block(id)
-      } }
-      const pull = () => pullFromPeer(replicaState, undefined, { transport: observe, expectedRepo: repoHash })
-      await assert.rejects(pull(), /withheld increment/)
-      assert.equal(await createFsStore(replicaState).getSelection(), undefined)
-      assert(attempted.includes(checkpointBundle))
-      assert(!attempted.includes(genesisBundle))
-      attempted.length = 0
-      withhold = false
-      const result = await pull()
-      assert.equal(result.updateId, r2)
-      assert(attempted.includes(incrementBundle))
-      assert(!attempted.includes(checkpointBundle), 'Retry should reuse verified checkpoint blocks')
-      assert(!attempted.includes(genesisBundle))
-      assert.equal((await createFsStore(replicaState).getSelection()).updateId, r2)
-    })
-  } finally { process.env.ANBOT_APDS_ORIGIN = origin }
+  const attempted = []
+  const selection = () => createFsStore(replicaState).getSelection()
+  const pullReplica = async (getBlock = (transport, id) => transport.block(id)) => {
+    process.env.ANBOT_APDS_ORIGIN = replica.origin
+    try {
+      return await withGitPeers(['ws://127.0.0.1:' + port], async peers => {
+        const transport = await peers.transport(repoHash)
+        return pullFromPeer(replicaState, undefined, { expectedRepo: repoHash, transport: {
+          ...transport, async block(id) {
+            attempted.push(id)
+            return getBlock(transport, id)
+          }
+        } })
+      })
+    } finally { process.env.ANBOT_APDS_ORIGIN = origin }
+  }
+  await assert.rejects(pullReplica((transport, id) => {
+    if (id === incrementBundle) throw Error('Fixture withheld increment')
+    return transport.block(id)
+  }), /withheld increment/)
+  assert.equal(await selection(), undefined)
+  assert(attempted.includes(checkpointBundle))
+  assert(!attempted.includes(genesisBundle))
+
+  await replica.stop()
+  replica = await startRelay(replicaData)
+  attempted.length = 0
+  assert.equal((await pullReplica()).updateId, r2)
+  assert(attempted.includes(incrementBundle))
+  assert(!attempted.includes(checkpointBundle), 'Restart must reuse the verified checkpoint')
+  assert(!attempted.includes(genesisBundle))
+
+  // A damaged transport payload must not replace a usable warm selection.
+  const next = await revise('next increment')
+  const nextBundle = await localBundle('next', '^' + head)
+  const r3 = await write(next, r2, { format: incrementalBundleFormat, id: nextBundle, baseCommit: head })
+  await assert.rejects(pullReplica(async (transport, id) => {
+    const bytes = await transport.block(id)
+    if (id !== nextBundle) return bytes
+    const damaged = new Uint8Array(bytes)
+    damaged[damaged.length - 1] ^= 1
+    return damaged
+  }), /Corrupt AndFS block/)
+  assert.equal((await selection()).updateId, r2)
+  attempted.length = 0
+  assert.equal((await pullReplica()).updateId, r3)
+  assert(attempted.includes(nextBundle), 'Corrupt bytes must not be cached')
+  assert(!attempted.includes(incrementBundle), 'Warm pull must reuse verified prior increments')
+
+  // Rollback of the write mode is an ordinary forward update, not a ref rewind.
+  const rollback = await revise('full write restored')
+  const rollbackBundle = await localBundle('rollback')
+  const r4 = await write(rollback, r3, { format: fullBundleFormat, id: rollbackBundle })
+  assert.equal((await pullReplica()).updateId, r4)
+  const fresh = await read(r4, 'full-write-restored')
+  assert.equal(git(fresh.bare, 'rev-parse', ref), rollback)
+  git(fresh.bare, 'fsck', '--full')
 
   const invalidBase = await write(head, r1, { format: incrementalBundleFormat, id: incrementBundle, baseCommit: genesis })
   await assert.rejects(read(invalidBase, 'wrong-base'), /signed predecessor/)
@@ -178,7 +227,37 @@ try {
   await rm(join(data, 'andfs-blocks', incrementBundle))
   await assert.rejects(read(r2, 'missing-increment'), /no verified source for blob/i)
   assert.equal(git(recovered.bare, 'rev-parse', ref), head, 'Failed staging must not change an existing usable repo')
-  console.log('Incremental reading: checkpoint recovery, legacy reader compatibility, and validation checks passed')
+  // A stale delegated writer signs an increment under its old policy after
+  // revocation. The warm peer should keep the last good update without fetching it.
+  const policy = (epoch, previousPolicy, writers) => writeGitRecord(node, identity, {
+    anbot: 1, type: 'git-writers', repo: { format: 'anproto', id: repoId },
+    ref, epoch, previousPolicy, base: r4, writers
+  })
+  const grant = await policy(1, null, [outsider.author])
+  const revoke = await policy(2, grant, [])
+  const stale = await revise('stale writer')
+  const staleBundle = await localBundle('stale', '^' + rollback)
+  await write(stale, r4, { format: incrementalBundleFormat, id: staleBundle, baseCommit: rollback }, outsider, grant)
+  attempted.length = 0
+  assert.equal((await pullReplica()).updateId, r4)
+  assert.equal((await selection()).policyId, revoke)
+  assert(!attempted.includes(staleBundle), 'Revoked writer must not trigger a payload fetch')
+
+  // With the writer fully offline and the old manifest gone from its store,
+  // an independent archive can still materialize the pinned pre-checkpoint ref.
+  await writer.stop()
+  process.env.ANBOT_APDS_ORIGIN = replica.origin
+  const offline = await read(r2, 'writer-offline-increment')
+  assert.equal(git(offline.bare, 'rev-parse', ref), head)
+  assert.equal(git(offline.bare, 'show', ref + ':note'), 'increment')
+  git(offline.bare, 'fsck', '--full')
+  process.env.ANBOT_APDS_ORIGIN = archive.origin
+  const pinned = await read(r0, 'archival-genesis')
+  assert.equal(pinned.commit, genesis)
+  assert.equal(git(pinned.bare, 'rev-parse', ref), genesis)
+  assert.equal(git(pinned.bare, 'show', ref + ':note'), 'genesis')
+  git(pinned.bare, 'fsck', '--full')
+  console.log('Incremental reading: restart, corruption recovery, full-write rollback, archive, and validation checks passed')
 } finally {
   for (const relay of relays) relay.kill()
   await rm(scratch, { recursive: true, force: true })
