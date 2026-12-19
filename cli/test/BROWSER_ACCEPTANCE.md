@@ -34,11 +34,12 @@ the publisher after the replacement checkpoint manifest reaches the replica,
 and checks that ordinary Git still sees the previous ref. It then retries the
 same signed update, resumes incremental publication, and clones from a replica
 with the older payloads removed. A subsequent full publication rolls the
-repository back to the full-write format. Chromium downloads that signed full
-checkpoint with the writer offline. Git verifies its exact commit, binary
-contents, and object integrity. The fixture uses disposable loopback stores
+repository back to the full-write format. With the writer offline, Chromium
+downloads both the pinned incremental revision and the full rollback checkpoint.
+The incremental export uses the replica's verified Git objects to produce a
+standalone bundle with its own HEAD. Plain `git clone` checks out the incremental
+commit even though the published ref has advanced. Both exports are checked
+for exact commits, binary contents, and Git object integrity. The fixture uses disposable loopback stores
 and identities throughout.
 
-Omit the App checkout argument to run the Git and peer portion alone. Direct
-bundle download for an incremental update still requires a browser export
-path that can turn the verified chain into a standalone bundle.
+Omit the App checkout argument to run the Git and peer portion alone.

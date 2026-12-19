@@ -114,6 +114,10 @@ git_url="$endpoint/git/$repo_id.git"
 commit_url="$endpoint/api/git/$repo_id/commit"
 wait_http "$commit_url?rev=$expected"
 test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$expected"
+bundle_url="$reader_origin/api/git/$repo_id/bundle"
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$bundle_url?rev=$expected")" = 400
+unknown_update=$(printf '%043d' 0)
+test "$(curl -sS -o /dev/null -w '%{http_code}' "$bundle_url?rev=update:$unknown_update")" = 404
 start_fresh() {
   env -u APDS_PEER APDS_DATA_DIR="$scratch/fresh-apds" APDS_PORT="$fresh_store" \
     node "$seed/serve-node.mjs" > "$scratch/fresh-apds.log" &

@@ -1,6 +1,13 @@
+import { execFile } from 'node:child_process'
+import { createReadStream } from 'node:fs'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import { promisify } from 'node:util'
 import { renderMarkdown, resolveRepoPath } from './markdown.mjs'
 import {
-  commitDiff, commitFiles, compareCommits, compareDiff, compareFiles, listCommits, listRefs,
+  gitEnv, gitOptions, commitDiff, commitFiles, compareCommits, compareDiff, compareFiles, listCommits, listRefs,
   listTree, mergeBase, readBlob, readCommit, repositoryName, resolveRefCommit, resolveRevision,
   publishedUpdate, selectedRepositoryById, treeEntryType
 } from './repository.mjs'
@@ -81,8 +88,44 @@ function readReadme(bare, commit, gitBase) {
   return null
 }
 
+const execGit = promisify(execFile)
+
+async function sendBundle(response, bare, ref, commit) {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-git-export-'))
+  const repository = join(directory, 'export.git')
+  const bundle = join(directory, 'revision.bundle')
+  const abort = new AbortController()
+  const closed = () => abort.abort()
+  response.once('close', closed)
+  const git = (...args) => execGit('git', [...gitOptions, ...args], {
+    env: gitEnv, signal: abort.signal, timeout: 90000
+  })
+  try {
+    await git('init', '--bare', '--template=', '--object-format=sha1', repository)
+    await git('-C', repository, 'fetch', '--no-tags', '--no-write-fetch-head', bare, commit + ':' + ref)
+    await git('-C', repository, 'symbolic-ref', 'HEAD', ref)
+    await git('-C', repository, 'bundle', 'create', '--version=2', bundle, 'HEAD', ref)
+    const { stdout } = await git('-C', repository, 'bundle', 'list-heads', bundle)
+    const refs = stdout.trim().split('\n')
+    requireThat(refs.length === 2 && refs.includes(commit + ' HEAD') && refs.includes(commit + ' ' + ref),
+      'Exported bundle ref mismatch')
+    const { size } = await stat(bundle)
+    response.writeHead(200, {
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(size),
+      'Content-Disposition': 'attachment; filename="' + commit + '.bundle"',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    })
+    await pipeline(createReadStream(bundle), response)
+  } finally {
+    response.off('close', closed)
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
 export async function serveGitRead(root, verified, pathname, query, response) {
-  const route = /^\/api\/git\/([A-Za-z0-9_-]+)\/(overview|tree|blob|refs|commits|commit|diff|compare)$/.exec(pathname)
+  const route = /^\/api\/git\/([A-Za-z0-9_-]+)\/(overview|tree|blob|refs|commits|commit|diff|compare|bundle)$/.exec(pathname)
   if (!route) {
     sendError(response, 404, 'Repository or Git read view not found')
     return
@@ -91,6 +134,8 @@ export async function serveGitRead(root, verified, pathname, query, response) {
   let request
   try {
     request = readQuery(query, view)
+    requireThat(view !== 'bundle' || /^update:[A-Za-z0-9_-]{43}$/.test(request.rev ?? ''),
+      'Bundle export requires a signed update pin')
   } catch {
     sendError(response, 400, 'Invalid Git read parameters')
     return
@@ -157,6 +202,11 @@ export async function serveGitRead(root, verified, pathname, query, response) {
       } else {
         sendError(response, 404, 'Published revision not found')
       }
+      return
+    }
+    if (view === 'bundle') {
+      requireThat(pinned?.ref === ref, 'Signed update does not match the published ref')
+      await sendBundle(response, bare, pinned.ref, revision.commit)
       return
     }
     const gitBase = `/git/${repoHash}`
@@ -227,6 +277,7 @@ export async function serveGitRead(root, verified, pathname, query, response) {
     if (view === 'overview') body.readme = readReadme(bare, revision.commit, gitBase)
     sendJson(response, 200, { ...body, ...listing })
   } catch (error) {
+    if (response.headersSent || response.destroyed) { response.destroy(); return }
     if (error.conflictingTips) {
       sendJson(response, 409, { error: 'conflict', message: error.message, tips: error.conflictingTips })
       return

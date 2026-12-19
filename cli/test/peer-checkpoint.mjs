@@ -203,17 +203,25 @@ try {
       await page.route('**/*', route => [app, origin(replica.port)].includes(new URL(route.request().url()).origin)
         ? route.continue() : route.abort())
       await page.routeWebSocket('**/*', route => route.close())
-      await page.goto(app + '/#git/' + repo + '?rev=update%3A' + recordPath(rollback.updateId))
-      const download = page.waitForEvent('download')
-      await page.getByRole('button', { name: 'Download bundle' }).click()
-      const file = join(fixture, 'browser.bundle')
-      await (await download).saveAs(file)
-      const exported = join(fixture, 'browser-checkout')
-      git('clone', '-q', '--branch', 'main', file, exported)
-      assert.equal(git('-C', exported, 'rev-parse', 'HEAD'), rollbackCommit)
-      assert.deepEqual(await readFile(join(exported, 'fixture.bin')), binary)
-      git('-C', exported, 'fsck', '--full')
-      console.log('PASS: Chromium exported and cloned the exact rollback checkpoint with the writer offline')
+      for (const [kind, revision, commit] of [
+        ['incremental', increment, incrementCommit],
+        ['rollback', rollback, rollbackCommit]
+      ]) {
+        const pin = 'update:' + recordPath(revision.updateId)
+        await page.goto(app + '/#git/' + repo + '?' + new URLSearchParams({ rev: pin }))
+        await page.getByRole('link', { name: 'Permalink at commit ' + commit }).waitFor()
+        const download = page.waitForEvent('download')
+        await page.getByRole('button', { name: 'Download bundle' }).click()
+        const file = join(fixture, kind + '.bundle')
+        await (await download).saveAs(file)
+        const exported = join(fixture, kind + '-browser-checkout')
+        const branch = kind === 'rollback' ? ['--branch', 'main'] : []
+        git('clone', '-q', ...branch, file, exported)
+        assert.equal(git('-C', exported, 'rev-parse', 'HEAD'), commit)
+        assert.deepEqual(await readFile(join(exported, 'fixture.bin')), binary)
+        git('-C', exported, 'fsck', '--full')
+        console.log('PASS: Chromium exported and cloned the exact ' + kind + ' revision with the writer offline')
+      }
     } finally {
       await browser.close()
     }

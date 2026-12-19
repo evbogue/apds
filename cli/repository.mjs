@@ -590,7 +590,7 @@ export async function publishedUpdate(root, selected, hash) {
     requireThat(seen.size < 32768, 'Update history exceeds limit')
     seen.add(id)
     const { body } = await readSignedGitRecord(store, id)
-    if (id === wanted) return { id, commit: body.commit }
+    if (id === wanted) return { id, commit: body.commit, ref: body.ref }
     pending.push(...updateParents(body))
   }
   return null

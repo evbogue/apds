@@ -132,8 +132,12 @@ authorization check must not advance an existing served ref.
 Writers produce full bundles by default. Use `apds publish --incremental`
 to enable incremental writes for that publication. Omitting the flag on the
 next advance writes a full checkpoint. Node CLI pull selects incremental tips
-through the Git materialization verifier. Block-only and browser readers use
-full checkpoints.
+through the Git materialization verifier. Block-only readers use full
+checkpoints. Browser clients can request
+`GET /api/git/<repository>/bundle?rev=update:<signed-update-id>` from a Git
+serving replica. The replica resolves the signed update in its verified branch
+history and exports a complete Git bundle with HEAD and the signed ref at the
+requested commit.
 
 With `--peer`, the publisher sends the signed dependency records and the
 required payloads. The receiving relay stages the requested update using the
