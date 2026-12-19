@@ -43,7 +43,7 @@ import { serveGitRead } from './git-read-http.mjs'
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
-  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--incremental] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
   apds fork    --data DIR --source CHECKOUT --branch BRANCH --upstream HASH --upstream-update ID --upstream-commit SHA [--name NAME] [--identity-data DIR] [--peer WS_URL ...]
   apds propose --data DIR --upstream HASH --upstream-update ID --upstream-commit SHA --fork HASH --fork-update ID --fork-commit SHA [--identity-data DIR] [--peer WS_URL ...]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
@@ -906,6 +906,7 @@ async function main() {
     Object.assign(options, {
       source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
       'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' },
+      incremental: { type: 'boolean' },
       peer: { type: 'string', multiple: true }
     })
   }
@@ -1437,6 +1438,8 @@ async function main() {
     return
   }
 
+  requireThat(!values.incremental || !values.peer?.length,
+    '--incremental requires a Git-verifying pull replica. Omit --peer.')
   requireThat(values.source && values.branch, '--source and --branch are required')
   const source = realpathSync(checkoutRoot(realpathSync(values.source)))
   const fromSource = relative(source, root)
@@ -1445,7 +1448,8 @@ async function main() {
   initializeStore(root, dirname(root))
   const identity = await gitIdentity(true)
   const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
-    undefined, undefined, values['merge-update'], values['accept-proposal'])
+    undefined, undefined, values['merge-update'], values['accept-proposal'],
+    { incremental: values.incremental })
   const peers = values.peer?.length
     ? await replicateToPeers(root, values.peer,
         [result.repoId, result.updateId, values['accept-proposal']], result.repoId, result.updateId)

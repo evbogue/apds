@@ -52,3 +52,22 @@ at edit 33 after 32 incremental bundles, removes all earlier bundle files, then
 clones from the new checkpoint and applies edit 34. It verifies the exact head,
 binary digest and `git fsck --full`. This is not an APDS rollout or peer wire
 measurement.
+
+## Incremental peer rotation
+
+```sh
+node cli/test/git-publication-benchmark.mjs /path/to/ssbc /tmp/p1-rotation.json --incremental
+```
+
+This mode publishes a full checkpoint, 32 incremental updates, a replacement
+checkpoint, and one more increment. A separate APDS replica pulls each update
+and verifies its Git history before advancing its selection. The report includes
+round-trip pull time, per-push Git and TCP bytes, and newly stored replica block
+bytes. The warm totals cover the first ten edits for comparison with the baseline.
+APDS TCP counters cover the replica pull from the writer. Git-SSB TCP counters
+cover the push to the receiving sbot.
+
+The writer then stops and the replica drops blocks exclusive to the older
+bundles while keeping signed records. A third APDS store pulls from that
+replica. The benchmark checks the exact ref, binary digest, and Git object
+integrity against the Git-SSB clone and records the cold recovery traffic.

@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { bundlePayloadPlan, bundlePrerequisites, incrementalBundleFormat } from './git-bundles.mjs'
+import { bundlePayloadPlan, bundlePrerequisites, checkpointDue, fullBundleFormat, incrementalBundleFormat, maxBundleIncrements } from './git-bundles.mjs'
 import {
   createFsStore, parseJson, persist, readGitRecord, readOptional, readRecordAuthor, recordPath,
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
 import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
-import { base64Encode, decodeHash, recordAuthor } from './core.mjs'
+import { base64Encode, decodeHash, maxManifest, recordAuthor, validateManifest } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
 export const gitEnv = Object.fromEntries(
@@ -177,7 +177,7 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal) {
+export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { incremental = false } = {}) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
@@ -197,11 +197,14 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     initBare(work, snapshot)
     git(snapshot, 'fetch', '--no-tags', '--no-write-fetch-head', source, commit)
     requireThat(git(snapshot, 'cat-file', '-t', commit) === 'commit', 'Expected a commit')
+    let candidateBase
+    let priorSizes
     if (previous?.updateId) {
       const owner = await validateRepository(root, previous.repoId)
       const store = createFsStore(root)
       const read = id => readSignedGitRecord(store, id)
-      const { body: selected } = await readAuthorizedUpdate(read, previous.repoId, owner, previous.updateId)
+      const signedUpdate = await readAuthorizedUpdate(read, previous.repoId, owner, previous.updateId)
+      const { body: selected } = signedUpdate
       const policyId = previous.policyId ?? selected.policy
       const policies = await readWriterPolicies(read, previous.repoId, owner, policyId)
       const policy = policies.get(policyId)
@@ -215,6 +218,21 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       verifyFastForward(snapshot, selected.commit, commit)
       await verifyAcceptedProposal(read, previous.repoId, owner,
         { proposal, previous: previous.updateId, ref, commit, policy: policyId }, identity.author, snapshot)
+      if (incremental && !proposal && !mergeParents.length && selected.commit !== commit) {
+        const plan = await bundlePayloadPlan(signedUpdate,
+          id => readAuthorizedUpdate(read, previous.repoId, owner, id))
+        if (plan.length <= maxBundleIncrements) {
+          try {
+            priorSizes = await Promise.all(plan.map(async ({ body }) =>
+              validateManifest(await store.getBlock(body.bundle.id, maxManifest)).size))
+          } catch {
+            // A missing or invalid manifest cannot establish a byte budget.
+          }
+          if (priorSizes?.every(size => Number.isSafeInteger(size) && size > 0)) {
+            candidateBase = selected.commit
+          }
+        }
+      }
     } else if (previous) {
       const owner = await validateRepository(root, previous.repoId)
       const repository = await readGitRecord(root, owner, previous.repoId)
@@ -232,8 +250,19 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     }
     git(snapshot, 'update-ref', ref, commit)
     const bundle = join(work, 'source.bundle')
-    git(snapshot, 'bundle', 'create', bundle, ref)
+    if (candidateBase) {
+      git(snapshot, 'bundle', 'create', bundle, ref, '^' + candidateBase)
+      const [checkpointBytes, ...incrementBytes] = priorSizes
+      if (checkpointDue(checkpointBytes, incrementBytes, statSync(bundle).size)) {
+        rmSync(bundle)
+        candidateBase = undefined
+      }
+    }
+    if (!candidateBase) git(snapshot, 'bundle', 'create', bundle, ref)
     const bundleId = await storeBundle(root, bundle)
+    const descriptor = candidateBase
+      ? { format: incrementalBundleFormat, id: bundleId, baseCommit: candidateBase }
+      : { format: fullBundleFormat, id: bundleId }
 
     const repoId = previous?.repoId ??
       await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref })
@@ -242,7 +271,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     })
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
-      ref, objectFormat: 'sha1', commit, bundle: { format: 'andfs-v1', id: bundleId },
+      ref, objectFormat: 'sha1', commit, bundle: descriptor,
       previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
       mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
     })

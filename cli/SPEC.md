@@ -91,7 +91,7 @@ repository served at the clone URL. Its `ref` must start with `refs/heads/`
 and pass Git branch-ref validation. Reject duplicate member names in record
 containers. JSON content is rejected: readers accept only Wiredove messages.
 
-## Incremental Git bundle read format (P1, pre-rollout)
+## Incremental Git bundles (P1, pre-rollout)
 
 Existing `andfs-v1` descriptors are full checkpoints. They contain no
 prerequisites and need no earlier Git payload, even if they have a signed
@@ -128,9 +128,13 @@ order into a staged repository, checking exact prerequisites and advertised
 heads, fast-forward ancestry, and object connectivity. A failed import or
 authorization check must not advance an existing served ref.
 
-Writers still produce full bundles. Node CLI pull may select an incremental
-tip only through the Git materialization verifier; block-only and browser
-readers do not select this format. A block-completeness-only replica must withhold confirmation rather
+Writers produce full bundles by default. In an isolated trial, use
+`apds publish --incremental` and replicate with a Node CLI pull. The
+publisher rejects `--peer` with this flag because the relay confirmation
+path checks block completeness. Omitting `--incremental` on the next
+advance writes a full checkpoint. Node CLI pull may select an incremental
+tip only through the Git materialization verifier. Block-only and browser
+readers skip this format. A block-completeness-only replica must withhold confirmation rather
 than claim an incremental tip can be served. Before enabling per-repository
 writes, require a complete importer on the serving path, a verified reader for
 all supported destinations and a full-checkpoint rollback path.

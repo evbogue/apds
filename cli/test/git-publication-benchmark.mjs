@@ -8,13 +8,21 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { once } from 'node:events'
+import { performance } from 'node:perf_hooks'
 import { promisify } from 'node:util'
+import { fullBundleFormat, incrementalBundleFormat, maxBundleIncrements } from '../git-bundles.mjs'
+import { withGitPeers } from '../peer-git.mjs'
+import { pullFromPeer } from '../sync-loop.mjs'
 import { createFsStore, readGitRecord, readRecordAuthor } from '../storage.mjs'
 
 const run = promisify(execFile)
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const input = process.argv[2]
-if (!input) throw Error('Usage: node cli/test/git-publication-benchmark.mjs /path/to/ssbc [results.json]')
+if (!input) throw Error('Usage: node cli/test/git-publication-benchmark.mjs /path/to/ssbc [results.json] [--incremental]')
+const incremental = process.argv[4] === '--incremental'
+if (process.argv[4] && !incremental) throw Error('Unknown benchmark mode')
+const lastStep = incremental ? maxBundleIncrements + 2 : 10
 const ssbc = resolve(input)
 const version = path => execFileSync('git', ['-C', path, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
 const versions = { apds: version(root), ssbc: version(ssbc), git: execFileSync('git', ['--version'], { encoding: 'utf8' }).trim(), node: process.version }
@@ -107,7 +115,11 @@ async function relay(name) {
   })
   const origin = statusURL(port)
   await ready(origin + '/records?after=0', service)
-  return { port, origin, folder }
+  return { port, origin, folder, async stop() {
+    const exited = once(service.child, 'exit')
+    service.child.kill()
+    await exited
+  } }
 }
 
 function receivePack(body) {
@@ -173,7 +185,10 @@ try {
   const fixtureSha256 = createHash('sha256').update(fixture).digest('hex')
   await writeFile(join(source, 'opaque.bin'), fixture)
   const writer = await relay('apds-writer'), peer = await relay('apds-replica')
-  const peerWire = await tcpCounter(peer.port)
+  const peerWire = await tcpCounter(incremental ? writer.port : peer.port)
+  const replicaState = join(scratch, 'replica-state')
+  if (incremental) await mkdir(replicaState)
+  const storedBundles = new Map()
   const ssb = await gitSSB()
   const data = join(scratch, 'identity')
   // Storage helpers use the parent process origin; subprocesses get the
@@ -182,7 +197,7 @@ try {
   const store = createFsStore(data)
   const cli = join(root, 'cli', 'apds.mjs')
   let previous, ids, ssbInitialClone, apdsInitialClone
-  for (let step = 0; step <= 10; step++) {
+  for (let step = 0; step <= lastStep; step++) {
     await writeFile(join(source, 'note.txt'), 'revision ' + step + '\n')
     await git(source, 'add', 'opaque.bin', 'note.txt')
     const date = '2020-01-01T00:00:' + String(step).padStart(2, '0') + 'Z'
@@ -191,17 +206,39 @@ try {
     const peerBlocks = join(peer.folder, 'andfs-blocks')
     const before = await snapshot(peerBlocks)
     const beforePacks = ssb.packs.length
+    const peerUrl = 'ws://127.0.0.1:' + peerWire.port
     const published = JSON.parse(await cmd(process.execPath, [cli, 'publish', '--data', data,
-      '--source', source, '--branch', 'main', '--name', 'p1-fixture', '--peer', 'ws://127.0.0.1:' + peerWire.port],
-    { ANBOT_APDS_ORIGIN: writer.origin }))
+      '--source', source, '--branch', 'main', '--name', 'p1-fixture',
+      ...(incremental ? ['--incremental'] : ['--peer', peerUrl])], { ANBOT_APDS_ORIGIN: writer.origin }))
+    let verifiedPullMs
+    if (incremental) {
+      const expectedRepo = Buffer.from(published.repoId, 'base64').toString('base64url')
+      const started = performance.now()
+      process.env.ANBOT_APDS_ORIGIN = peer.origin
+      try {
+        const selected = await withGitPeers([peerUrl], async peers =>
+          pullFromPeer(replicaState, undefined, { expectedRepo, transport: await peers.transport(expectedRepo) }))
+        assert.equal(selected.updateId, published.updateId)
+      } finally {
+        process.env.ANBOT_APDS_ORIGIN = writer.origin
+      }
+      verifiedPullMs = Math.round(performance.now() - started)
+    } else {
+      assert(published.peers?.[0]?.confirmed, 'APDS replica did not confirm: ' + JSON.stringify(published.peers))
+    }
     assert.equal(published.commit, commit)
-    assert(published.peers?.[0]?.confirmed, 'APDS replica did not confirm: ' + JSON.stringify(published.peers))
     const apdsWire = peerWire.take()
     ids = published
     const author = await readRecordAuthor(data, published.updateId)
     const update = await readGitRecord(data, author, published.updateId)
     const manifestBytes = await store.getBlock(update.bundle.id, 1024 * 1024)
     const manifest = JSON.parse(new TextDecoder().decode(manifestBytes))
+    const checkpoint = step === maxBundleIncrements + 1
+    if (incremental) {
+      assert.equal(update.bundle.format, step && !checkpoint ? incrementalBundleFormat : fullBundleFormat)
+      if (step && !checkpoint) assert.equal(update.bundle.baseCommit, previous)
+      storedBundles.set(step, [update.bundle.id, ...manifest.chunks])
+    }
     const firstChunk = await store.getBlock(manifest.chunks[0], 1024 * 1024)
     const marker = Buffer.from(firstChunk).indexOf(Buffer.from('\n\nPACK'))
     assert(marker >= 0, 'Missing Git bundle header terminator')
@@ -229,8 +266,9 @@ try {
       await rm(file)
     }
     previous = commit
-    const row = { phase: step ? 'warm' : 'initial', step, commit,
+    const row = { phase: incremental && checkpoint ? 'checkpoint' : step ? 'warm' : 'initial', step, commit,
       apds: { gitPayloadBytes: manifest.size - headerBytes, bundleBytes: manifest.size, manifestBytes: manifestBytes.length,
+        format: update.bundle.format, ...(incremental && { verifiedPullMs }),
         indexBytesOnWire: 0, signedRecordBytes, replicaNewBlockBytes: added(before, await snapshot(peerBlocks)), wire: apdsWire },
       gitSSB: { gitPayloadBytes: pack.length, storedIndexBytes: ssbIndexBytes, pushWire: ssbWire },
       ...(candidate && { localIncrementalCandidate: candidate }) }
@@ -239,9 +277,10 @@ try {
     if (!step) {
       const apdsClone = join(scratch, 'apds-initial')
       const repo = Buffer.from(published.repoId, 'base64').toString('base64url')
-      await cmd(process.execPath, [cli, 'clone', repo, apdsClone, '--data', join(scratch, 'initial-reader'), '--peer', 'ws://127.0.0.1:' + peerWire.port],
-        { ANBOT_APDS_ORIGIN: statusURL(peerWire.port) })
-      apdsInitialClone = peerWire.take()
+      const cloneWire = incremental ? await tcpCounter(peer.port) : peerWire
+      await cmd(process.execPath, [cli, 'clone', repo, apdsClone, '--data', join(scratch, 'initial-reader'), '--peer', 'ws://127.0.0.1:' + cloneWire.port],
+        { ANBOT_APDS_ORIGIN: statusURL(cloneWire.port) })
+      apdsInitialClone = cloneWire.take()
       assert.equal(await git(apdsClone, 'rev-parse', 'HEAD'), commit)
       const ssbClone = join(scratch, 'ssb-initial')
       await cmd('git', ['clone', '--branch', 'main', ssb.remote, ssbClone])
@@ -249,23 +288,40 @@ try {
       assert.equal(await git(ssbClone, 'rev-parse', 'HEAD'), commit)
     }
   }
+  let removedOldBlocks
+  if (incremental) {
+    await writer.stop()
+    const required = new Set([...storedBundles.get(lastStep - 1), ...storedBundles.get(lastStep)])
+    const obsolete = new Set([...storedBundles].filter(([step]) => step < lastStep - 1)
+      .flatMap(([, hashes]) => hashes).filter(hash => !required.has(hash)))
+    assert(obsolete.size > 0)
+    await Promise.all([...obsolete].map(hash => rm(join(peer.folder, 'andfs-blocks', hash))))
+    removedOldBlocks = obsolete.size
+  }
   const finalRepo = Buffer.from(ids.repoId, 'base64').toString('base64url')
   const apdsFinal = join(scratch, 'apds-final'), ssbFinal = join(scratch, 'ssb-final')
-  await cmd(process.execPath, [cli, 'clone', finalRepo, apdsFinal, '--data', join(scratch, 'final-reader'), '--peer', 'ws://127.0.0.1:' + peer.port],
-    { ANBOT_APDS_ORIGIN: peer.origin })
+  const coldTarget = incremental ? await relay('apds-cold-reader') : peer
+  const coldWire = await tcpCounter(peer.port)
+  await cmd(process.execPath, [cli, 'clone', finalRepo, apdsFinal, '--data', join(scratch, 'final-reader'), '--peer', 'ws://127.0.0.1:' + coldWire.port],
+    { ANBOT_APDS_ORIGIN: coldTarget.origin })
+  const finalCloneWire = coldWire.take()
   await cmd('git', ['clone', '--branch', 'main', ssb.remote, ssbFinal])
   for (const clone of [apdsFinal, ssbFinal]) {
     assert.equal(await git(clone, 'rev-parse', 'HEAD'), previous)
     assert.equal(createHash('sha256').update(await readFile(join(clone, 'opaque.bin'))).digest('hex'), fixtureSha256)
     await git(clone, 'fsck', '--full')
   }
-  const totals = rows.slice(1)
+  const totals = rows.slice(1, 11)
   const report = { seed, fixtureSha256, fixtureBytes: fixture.length, versions, commands, rows,
     initialCloneWire: { apds: apdsInitialClone, gitSSB: ssbInitialClone },
+    ...(incremental && { checkpoint: rows[lastStep - 1], offlineColdClone: { removedOldBlocks, wire: finalCloneWire, commit: previous } }),
     warmGitBytes: { apds: sum(totals.map(r => r.apds.gitPayloadBytes)), gitSSB: sum(totals.map(r => r.gitSSB.gitPayloadBytes)),
       localIncrementalCandidate: sum(totals.map(r => r.localIncrementalCandidate.gitPayloadBytes)) },
     notes: ['Wire counters count loopback TCP payload in each direction, including protocol overhead, excluding IP/TCP headers.',
-      'APDS publishing measures transfer to a distinct confirmed replica. Git-SSB publishing measures push to the receiving sbot; SSB-to-SSB replication is not measured.',
+      incremental
+        ? 'APDS peer counters measure a replica pulling from the writer and selecting only after Git materialization. The checkpoint and final clone are reported separately.'
+        : 'APDS publishing measures transfer to a distinct confirmed replica.',
+      'Git-SSB publishing measures push to the receiving sbot; SSB-to-SSB replication is not measured.',
       'The candidate is a local Git bundle measurement only. It does not implement incremental APDS transfer, checkpoint, or retry behavior.'] }
   const result = JSON.stringify(report, null, 2) + '\n'
   if (process.argv[3]) await writeFile(resolve(process.argv[3]), result, { flag: 'wx' })
