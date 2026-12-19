@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -310,6 +311,28 @@ try {
   const budgetHead = await readGitRecord(budgetState, budgetIdentity.author, rotated.updateId)
   assert.equal(budgetHead.previous, budgetBase.updateId)
   assert.equal(budgetHead.bundle.format, fullBundleFormat)
+
+  // Git may declare an extra prerequisite when a merge joins a side branch
+  // forked before the selected tip. Publish a full checkpoint in that case.
+  git(budgetSource, 'branch', 'side', budgetBase.commit)
+  await writeFile(join(budgetSource, 'fixture'), randomBytes(8192))
+  git(budgetSource, 'add', 'fixture')
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '-qm', 'large checkpoint')
+  const mergeBase = await publishBudget()
+  git(budgetSource, 'switch', '-q', 'side')
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-qm', 'side history')
+  git(budgetSource, 'switch', '-q', 'main')
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'merge', '--no-ff', '--no-edit', 'side')
+  const mergeCandidate = join(scratch, 'merge-candidate.bundle')
+  git(budgetSource, 'bundle', 'create', mergeCandidate, ref, '^' + mergeBase.commit)
+  const header = await readFile(mergeCandidate, 'utf8')
+  assert.equal(bundlePrerequisites(header).length, 2)
+  const mergeUpdate = await publishBudget()
+  const mergeHead = await readGitRecord(budgetState, budgetIdentity.author, mergeUpdate.updateId)
+  assert.equal(mergeHead.bundle.format, fullBundleFormat)
   console.log('Incremental reading: restart, corruption recovery, revoked writer, full-write rollback, HTTP clone/fetch, and offline archive passed')
 } finally {
   for (const relay of relays) relay.kill()

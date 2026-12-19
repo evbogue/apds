@@ -79,6 +79,17 @@ async function validateRepository(root, repoId) {
   return author
 }
 
+function readBundlePrerequisites(bundle) {
+  const header = Buffer.alloc(64 * 1024)
+  const fd = openSync(bundle, 'r')
+  try {
+    const length = readSync(fd, header, 0, header.length, 0)
+    return bundlePrerequisites(header.toString('utf8', 0, length))
+  } finally {
+    closeSync(fd)
+  }
+}
+
 async function materialize(root, selection, directory) {
   const author = await validateRepository(root, selection.repoId)
   const bare = join(directory, 'serve.git')
@@ -111,12 +122,7 @@ async function materialize(root, selection, directory) {
     const bundle = join(directory, 'recover-' + index + '.bundle')
     await recoverBundle(root, body.bundle.id, bundle)
     try {
-      const header = Buffer.alloc(64 * 1024)
-      const fd = openSync(bundle, 'r')
-      let length
-      try { length = readSync(fd, header, 0, header.length, 0) }
-      finally { closeSync(fd) }
-      const prerequisites = bundlePrerequisites(header.toString('utf8', 0, length))
+      const prerequisites = readBundlePrerequisites(bundle)
       const incremental = body.bundle.format === incrementalBundleFormat
       requireThat(incremental
         ? prerequisites.length === 1 && prerequisites[0] === body.bundle.baseCommit
@@ -253,7 +259,14 @@ export async function publish(root, identity, source, branch, name, expectedUpda
     if (candidateBase) {
       git(snapshot, 'bundle', 'create', bundle, ref, '^' + candidateBase)
       const [checkpointBytes, ...incrementBytes] = priorSizes
-      if (checkpointDue(checkpointBytes, incrementBytes, statSync(bundle).size)) {
+      let prerequisites
+      try {
+        prerequisites = readBundlePrerequisites(bundle)
+      } catch {
+        // A candidate outside the supported header format needs a full bundle.
+      }
+      if (prerequisites?.length !== 1 || prerequisites[0] !== candidateBase ||
+        checkpointDue(checkpointBytes, incrementBytes, statSync(bundle).size)) {
         rmSync(bundle)
         candidateBase = undefined
       }

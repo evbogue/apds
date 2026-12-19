@@ -123,8 +123,9 @@ older Git payloads can be skipped. An incremental writer starts a full
 checkpoint before emitting a 33rd increment, or sooner if the next candidate
 would make cumulative incremental bundle bytes reach the serialized bytes of
 the last verified checkpoint. The budget excludes indexes and transport
-framing. A writer without reliable sizes falls back to a full bundle. Import the checkpoint and increments in
-order into a staged repository, checking exact prerequisites and advertised
+framing. The writer uses a full bundle when it cannot establish the byte budget
+or Git declares prerequisites other than the exact signed predecessor. Import
+the checkpoint and increments in order into a staged repository, checking exact prerequisites and advertised
 heads, fast-forward ancestry, and object connectivity. A failed import or
 authorization check must not advance an existing served ref.
 
