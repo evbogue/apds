@@ -63,7 +63,7 @@ test('signed audio attachments use the shared AndFS block queue', async t => {
   const apds = {
     ensureOpenLog: async () => {},
     query: async () => [{ hash: 'attachment', author, text: 'fixture' }],
-    parseYaml: async () => ({ anbot_media: [{ id, mime: 'audio/ogg', size: data.length }] })
+    parseYaml: async () => ({ andfs: id, mime: 'audio/ogg', media_size: data.length })
   }
   const blocks = openAndfsBlocks(dir)
   let saved
