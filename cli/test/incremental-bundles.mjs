@@ -50,11 +50,15 @@ const source = join(scratch, 'source')
 const data = join(scratch, 'relay')
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 const relays = []
-async function startRelay(folder) {
+async function sparePort() {
   const server = createServer()
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve))
   const port = server.address().port
   await new Promise(resolve => server.close(resolve))
+  return port
+}
+async function startRelay(folder) {
+  const port = await sparePort()
   const relay = spawn(process.execPath, [new URL('../../serve-node.mjs', import.meta.url).pathname], {
     env: { ...process.env, APDS_DATA_DIR: folder, APDS_HOST: '127.0.0.1', APDS_PORT: String(port),
       APDS_PEER: '', APDS_GIT_REPOS: '' }, stdio: ['ignore', 'ignore', 'inherit']
@@ -74,6 +78,25 @@ async function startRelay(folder) {
     await new Promise(resolve => setTimeout(resolve, 100))
   }
   throw Error('Local relay did not start')
+}
+
+async function startGitGateway(folder, storageOrigin, repoHash) {
+  const port = await sparePort()
+  const gateway = spawn(process.execPath, [new URL('../apds.mjs', import.meta.url).pathname,
+    'serve', '--data', folder, '--host', '127.0.0.1', '--port', String(port), '--headless'], {
+    env: { ...process.env, ANBOT_APDS_ORIGIN: storageOrigin }, stdio: ['ignore', 'ignore', 'inherit']
+  })
+  relays.push(gateway)
+  const origin = 'http://127.0.0.1:' + port
+  for (let i = 0; i < 50; i++) {
+    try {
+      const r = await fetch(origin + '/sync/status', { signal: AbortSignal.timeout(1000) })
+      await r.body?.cancel()
+      if (r.ok) return origin + '/git/' + repoHash + '.git'
+    } catch { /* Wait for the disposable Git gateway. */ }
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  throw Error('Local Git gateway did not start')
 }
 
 async function localBundle(name, ...revisions) {
@@ -180,6 +203,13 @@ try {
   assert(!attempted.includes(checkpointBundle), 'Restart must reuse the verified checkpoint')
   assert(!attempted.includes(genesisBundle))
 
+  await loadIdentity(replicaState, true)
+  const cloneUrl = await startGitGateway(replicaState, replica.origin, repoHash)
+  const checkout = join(scratch, 'http-client')
+  git(scratch, 'clone', '-q', cloneUrl, checkout)
+  assert.equal(git(checkout, 'rev-parse', 'HEAD'), head)
+  git(checkout, 'fsck', '--full')
+
   // A damaged transport payload must not replace a usable warm selection.
   const next = await revise('next increment')
   const nextBundle = await localBundle('next', '^' + head)
@@ -246,6 +276,9 @@ try {
   // With the writer fully offline and the old manifest gone from its store,
   // an independent archive can still materialize the pinned pre-checkpoint ref.
   await writer.stop()
+  git(checkout, 'fetch', '-q', 'origin', ref)
+  assert.equal(git(checkout, 'rev-parse', 'FETCH_HEAD'), rollback)
+  git(checkout, 'fsck', '--full')
   process.env.ANBOT_APDS_ORIGIN = replica.origin
   const offline = await read(r2, 'writer-offline-increment')
   assert.equal(git(offline.bare, 'rev-parse', ref), head)
@@ -257,7 +290,7 @@ try {
   assert.equal(git(pinned.bare, 'rev-parse', ref), genesis)
   assert.equal(git(pinned.bare, 'show', ref + ':note'), 'genesis')
   git(pinned.bare, 'fsck', '--full')
-  console.log('Incremental reading: restart, corruption recovery, full-write rollback, archive, and validation checks passed')
+  console.log('Incremental reading: restart, corruption recovery, revoked writer, full-write rollback, HTTP clone/fetch, and offline archive passed')
 } finally {
   for (const relay of relays) relay.kill()
   await rm(scratch, { recursive: true, force: true })
