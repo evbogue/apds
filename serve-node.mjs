@@ -47,7 +47,9 @@ async function serveStatic(request, filename = new URL(request.url).pathname) {
   return new Response(body, { headers })
 }
 
-const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR)
+const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR, {
+  origins: (process.env.APDS_BLOCK_ORIGINS ?? '').split(',').map(value => value.trim()).filter(Boolean)
+})
 const media = openMediaMetadata(APDS_DATA_DIR, andfsBlocks)
 const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')

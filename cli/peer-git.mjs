@@ -164,6 +164,53 @@ export async function describeRepositories(records) {
   return [...repositories.values()]
 }
 
+async function readPeerBlock(hash, sockets, addresses) {
+  requireThat(/^[A-Za-z0-9_-]{43}$/.test(hash), 'Invalid AndFS block hash')
+  for (const socket of sockets) {
+    try {
+      const bytes = await socket.request({ op: 'block', hash })
+      if (bytes instanceof Uint8Array && bytes.length <= maxBlockBytes && await verifyBlock(bytes, hash)) return bytes
+    } catch { /* Try another connected peer. */ }
+  }
+  for (const address of addresses) {
+    try {
+      const bytes = await readHttpBlock(address, hash)
+      if (await verifyBlock(bytes, hash)) return bytes
+    } catch { /* Try another configured HTTP AndFS endpoint. */ }
+  }
+  throw Error('No connected peer supplied AndFS block ' + hash + ' over WebSocket or HTTP')
+}
+
+// Open fallback sockets only if a primary block request fails. HTTPS remains
+// usable when a peer's WebSocket does not connect or drops during the pull.
+export async function withBlockPeers(addresses, operation) {
+  let opened
+  const sockets = () => opened ??= Promise.allSettled(addresses.map(openPeer)).then(results =>
+    results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []))
+  try {
+    return await operation(async hash => readPeerBlock(hash, await sockets(), addresses))
+  } finally {
+    if (opened) for (const peer of await opened) peer.close()
+  }
+}
+
+export function withBlockFallback(transport, fallback) {
+  let primaryAvailable = true
+  return { ...transport,
+    async block(hash) {
+      if (primaryAvailable) {
+        try {
+          const bytes = await transport.block(hash)
+          requireThat(bytes instanceof Uint8Array && bytes.length <= maxBlockBytes && await verifyBlock(bytes, hash),
+            'Invalid AndFS block from the primary transport')
+          return bytes
+        } catch { primaryAvailable = false }
+      }
+      return fallback(hash)
+    }
+  }
+}
+
 export async function withGitPeers(addresses, operation) {
   const opened = await Promise.allSettled(addresses.map(openPeer))
   const peers = opened.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
@@ -229,22 +276,7 @@ export async function withGitPeers(addresses, operation) {
               catch { /* Try another configured peer. */ }
             }
           },
-          async block(hash) {
-            requireThat(/^[A-Za-z0-9_-]{43}$/.test(hash), 'Invalid AndFS block hash')
-            for (const source of sources) {
-              try {
-                const bytes = await source.request({ op: 'block', hash })
-                if (bytes instanceof Uint8Array && bytes.length <= maxBlockBytes && await verifyBlock(bytes, hash)) return bytes
-              } catch { /* Try another connected peer. */ }
-            }
-            for (const source of sources) {
-              try {
-                const bytes = await source.httpBlock(hash)
-                if (await verifyBlock(bytes, hash)) return bytes
-              } catch { /* Try another peer's HTTP AndFS endpoint. */ }
-            }
-            throw Error('No connected peer supplied AndFS block ' + hash + ' over WebSocket or HTTP')
-          }
+          block: hash => readPeerBlock(hash, sources, addresses)
         }
       }
     })

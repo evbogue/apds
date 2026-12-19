@@ -196,6 +196,32 @@ to use specific relays. Records and blocks travel over WebRTC. If direct
 connectivity fails, set `ANBOT_TRYSTERO_ICE_SERVERS` to a JSON array of
 WebRTC ICE server objects including your TURN server.
 
+To keep a Git pull moving when Trystero drops, configure one or more
+always-on APDS peers alongside the room:
+
+```sh
+apds serve --data "$HOME/.anbot-replica" --trystero-room my-repo \
+  --trystero-repo REPOSITORY_ID --peer wss://apds.example.org/
+```
+
+The reader uses Trystero for discovery and its initial block requests.
+If a block fails, it tries the configured WebSocket peers, then their
+HTTP(S) AndFS endpoints, and continues the same signed update. If
+Trystero discovery fails, it can discover the repository over WebSocket.
+`ANBOT_GIT_PEERS` also supplies the fallback list.
+
+The Node APDS relay keeps one durable `block-queue` keyed by AndFS hash.
+Git bundles, images, and signed audio or video attachments share these
+jobs and the verified block store. The relay can retry using connected
+gossip sockets and the HTTP(S) origins listed in `APDS_BLOCK_ORIGINS`
+(comma-separated). Configure one origin per backing store. Loopback
+clients can enqueue a known hash using `POST /andfs/blocks/<hash>`;
+a verified block write clears the job. The older Git transfer and media
+metadata stores retain the context needed to verify bundles and media.
+The Git reader advances its ref only after materializing the signed commit.
+Run `node cli/test/block-queue-failover.mjs` to exercise WebSocket and
+HTTPS recovery after a real Trystero disconnect in an isolated fixture.
+
 Trystero sync preserves the signing, moderation, local follow rules, and
 publication checks used by HTTP sync. It transfers signed social records
 and Git bundle blocks. Profile avatars and post attachments still use their

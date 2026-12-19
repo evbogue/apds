@@ -37,7 +37,7 @@ import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
 import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
 import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
 import { openReplicationRoom } from './vendor/apds/trystero.mjs'
-import { describeRepositories, pushToPeers, withGitPeers } from './peer-git.mjs'
+import { describeRepositories, pushToPeers, withBlockFallback, withBlockPeers, withGitPeers } from './peer-git.mjs'
 import { serveGitRead } from './git-read-http.mjs'
 
 
@@ -60,8 +60,8 @@ const help = `Usage:
   apds discover --trystero-room ROOM
   apds sync    --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID
   apds sync    --data DIR --url NODE_URL [--wiredove [--since MS]]
-  apds sync    --data DIR --trystero-room ROOM --trystero-repo ID
-  apds serve   --data DIR --trystero-room ROOM [--trystero-repo ID] [--sync-interval SECONDS]
+  apds sync    --data DIR --trystero-room ROOM --trystero-repo ID [--peer WS_URL ...]
+  apds serve   --data DIR --trystero-room ROOM [--trystero-repo ID] [--peer WS_URL ...] [--sync-interval SECONDS]
   apds identity --data DIR
   apds post    --data DIR [--text TEXT] [--media FILE] [--reply-to POST_ID] [--url NODE_URL]
   apds post    --data DIR --id POST_ID --url NODE_URL
@@ -794,8 +794,17 @@ function trysteroRoom(name, read) {
   })
 }
 
-async function pullFromRoom(root, room, expectedRepo) {
-  return pullFromPeer(root, undefined, { transport: await room.connect(expectedRepo), expectedRepo })
+async function pullFromRoom(root, room, expectedRepo, fallbackPeers) {
+  let transport
+  try {
+    transport = await room.connect(expectedRepo)
+  } catch (error) {
+    if (!fallbackPeers) throw error
+    return pullFromWebSocket(root, fallbackPeers, expectedRepo)
+  }
+  if (!fallbackPeers) return pullFromPeer(root, undefined, { transport, expectedRepo })
+  return withBlockPeers(fallbackPeers, block =>
+    pullFromPeer(root, undefined, { transport: withBlockFallback(transport, block), expectedRepo }))
 }
 
 async function pullFromWebSocket(root, addresses, repo) {
@@ -1288,7 +1297,10 @@ async function main() {
   requireThat(trysteroRepo === undefined || roomName, '--trystero-repo requires --trystero-room')
   const expectedRepo = trysteroRepo === undefined ? undefined : peerRepoId(trysteroRepo)
 
-  const webSocketSync = ['sync', 'serve'].includes(command) && Boolean(values.peer || values.repo)
+  const hybridPeers = expectedRepo && (values.peer || process.env.ANBOT_GIT_PEERS)
+    ? configuredPeers(values) : undefined
+  requireThat(!hybridPeers || !values.repo, 'Use --trystero-repo for a mixed-transport sync')
+  const webSocketSync = ['sync', 'serve'].includes(command) && !hybridPeers && Boolean(values.peer || values.repo)
   if (webSocketSync) {
     requireThat(values.peer?.length && values.repo && !roomName && !values.url && !values.wiredove &&
       values.since === undefined && !values['sync-from'],
@@ -1309,7 +1321,7 @@ async function main() {
     await loadIdentity(root, true)
     const room = await trysteroRoom(roomName)
     try {
-      console.log(JSON.stringify(await pullFromRoom(root, room, expectedRepo)))
+      console.log(JSON.stringify(await pullFromRoom(root, room, expectedRepo, hybridPeers)))
     } finally {
       await room.close()
     }
@@ -1383,7 +1395,7 @@ async function main() {
         })
       }
       let pullPeer = () => pullFromPeer(root, syncFrom, { onStored: record => live.broadcast(record.signature, record.content) })
-      if (expectedRepo) pullPeer = () => pullFromRoom(root, room, expectedRepo)
+      if (expectedRepo) pullPeer = () => pullFromRoom(root, room, expectedRepo, hybridPeers)
       if (webSocketSync) pullPeer = () => pullFromWebSocket(root, values.peer, webSocketRepo)
       if (syncing && !(await createFsStore(root).getSelection())) await pullPeer()
       await runServer(root, identity, values.host, port, baseUrl,

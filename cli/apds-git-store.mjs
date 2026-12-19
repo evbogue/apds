@@ -66,6 +66,13 @@ export function apdsGitStore(origin) {
       requireThat(bytes.length <= maxSize && await verifyBlock(bytes, hash), 'Invalid APDS block')
       return bytes
     },
+    async enqueueBlock(hash) {
+      decodeHash(hash, 32, true)
+      const response = await request('/andfs/blocks/' + hash, { method: 'POST' })
+      // Older loopback relays still accept verified PUTs.
+      requireThat([202, 204, 405].includes(response.status), 'APDS block admission failed: HTTP ' + response.status)
+      await response.body?.cancel()
+    },
     async putBlock(hash, bytes) {
       decodeHash(hash, 32, true)
       requireThat(await verifyBlock(bytes, hash), 'Invalid APDS block')

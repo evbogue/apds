@@ -93,6 +93,7 @@ export function createFsStore(root) {
     putRecord: (id, bytes) => apdsStore().putRecord(id, bytes),
     getBlock: (hash, maxSize) => apdsStore().getBlock(hash, maxSize),
     putBlock: (hash, bytes) => apdsStore().putBlock(hash, bytes),
+    enqueueBlock: hash => apdsStore().enqueueBlock(hash),
     async getPost(id) {
       const bytes = await apdsStore().getRecord(id)
       if (!bytes || isGitRecordType(await peekRecordType(parseJson(bytes).content))) return undefined

@@ -57,6 +57,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
   gossipQueue.start()
   const gitTimer = gitGossip && setInterval(() => {
     gitGossip.scan(sockets).catch(error => console.error('[git gossip] scan failed', error))
+    gitGossip.retryBlocks?.(sockets)?.catch(error => console.error('[block queue] scan failed', error))
   }, 3000)
   const imageTimer = gitGossip && setInterval(() => {
     gitGossip.scanImages(sockets).catch(error => console.error('[image gossip] scan failed', error))

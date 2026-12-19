@@ -185,6 +185,7 @@ export async function pull(store, baseUrl, options = {}) {
 
   async function requestBlock(hash, kind) {
     try {
+      await store.enqueueBlock?.(hash)
       const bytes = await readBlock(hash)
       requireThat(await verifyBlock(bytes, hash), 'Corrupt AndFS block')
       return bytes

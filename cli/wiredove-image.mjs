@@ -9,7 +9,10 @@ import { gossip, hashString } from './wiredove-sync.mjs'
 const maxImageBytes = 8 * 1024 * 1024
 const types = ['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 
-async function fetchBlock(origin, hash, maxBytes) {
+async function fetchBlock(store, origin, hash, maxBytes) {
+  const existing = await store.getBlock(hash, maxBytes)
+  if (existing) return existing
+  await store.enqueueBlock(hash)
   const response = await fetch(new URL('/blobs/' + hash, origin), {
     redirect: 'error', signal: AbortSignal.timeout(5000)
   })
@@ -23,6 +26,7 @@ async function fetchBlock(origin, hash, maxBytes) {
   }
   const result = Buffer.concat(chunks, length)
   requireThat(await verifyBlock(result, hash), 'Image block did not verify')
+  await store.putBlock(hash, result)
   return result
 }
 
@@ -37,7 +41,8 @@ export async function readLegacyWiredoveImage(origin, hash) {
 export async function serveWiredoveImage(root, response, id, hash, mediaOrigin) {
   try {
     requireThat(/^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9+/]{43}=)$/.test(hash ?? ''), 'Invalid image hash')
-    const raw = await createFsStore(root).getPost(id)
+    const store = createFsStore(root)
+    const raw = await store.getPost(id)
     const post = raw && await verifyWiredoveRecord(parseJson(raw))
     const inline = (post?.markdown ?? '').matchAll(/!\[[^\]\n]*\]\((?:\/?#([A-Za-z0-9_-]{43})|([A-Za-z0-9+/]{43}=))\)/g)
     const referenced = post?.image === hash || post?.image === '/#' + hash || post?.image === '#' + hash ||
@@ -49,12 +54,12 @@ export async function serveWiredoveImage(root, response, id, hash, mediaOrigin) 
     let bytes
     if (/^[A-Za-z0-9_-]{43}$/.test(hash)) {
       const blocksOrigin = mediaOrigin ?? origin
-      const manifest = validateManifest(await fetchBlock(blocksOrigin, hash, maxManifest))
+      const manifest = validateManifest(await fetchBlock(store, blocksOrigin, hash, maxManifest))
       requireThat(manifest.size > 0 && manifest.size <= maxImageBytes, 'Image exceeds its allowed size')
       const chunks = []
       for (const [index, id] of manifest.chunks.entries()) {
         const size = Math.min(chunkSize, manifest.size - index * chunkSize)
-        const chunk = await fetchBlock(blocksOrigin, id, size)
+        const chunk = await fetchBlock(store, blocksOrigin, id, size)
         requireThat(chunk.length === size, 'Wrong image chunk size')
         chunks.push(chunk)
       }
