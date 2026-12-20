@@ -444,8 +444,14 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
   const durable = readState(root, 'selected.json')
   const knownSelection = durable?.repoId === repoId
     ? durable : readState(repoSelections, repoHash + '.json')
-  const ref = repo.defaultRef ?? 'refs/heads/master'
   const candidates = all.filter(({ body }) => body.repo?.id === repoId)
+  // Older seeds omitted defaultRef. Only an unambiguous owner-signed
+  // branch can supply that missing hint. Never infer it from a third party.
+  const ownerRefs = new Set(candidates
+    .filter(({ record, body }) => body.type === 'git-update' && !body.policy &&
+      recordAuthor(record) === owner && body.ref.startsWith('refs/heads/'))
+    .map(({ body }) => body.ref))
+  const ref = repo.defaultRef ?? (ownerRefs.size === 1 ? [...ownerRefs][0] : 'refs/heads/master')
   const knownPolicy = knownSelection?.repoId === repoId ? knownSelection.policyId : null
   const read = id => readSignedGitRecord(store, id)
   let { id: policyId, policies } = await chooseWriterPolicy(

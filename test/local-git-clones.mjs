@@ -7,6 +7,8 @@ import { createInterface } from 'node:readline'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import test from 'node:test'
+import { createGitRecord } from '../cli/git-records.mjs'
+import { loadIdentity } from '../cli/storage.mjs'
 import { yaml } from '../lib/yaml.js'
 
 const exec = promisify(execFile)
@@ -55,7 +57,19 @@ test('a single relay serves both repository hashes using only complete local Git
   const a = await fixture('alpha'), b = await fixture('beta')
   const first = await a('alpha first'), second = await b('beta first')
   const third = await a('alpha second')
-  let reader = await relay('reader', first.hash + ',' + second.hash)
+  // Legacy seeds signed the branch only in their updates.
+  const owner = await loadIdentity(scratch, true)
+  const seed = await createGitRecord(owner, { anbot: 1, type: 'git-repo', name: 'legacy' })
+  const info = await yaml.parse((await (await fetch(source.origin + '/records/' + encodeURIComponent(second.updateId))).json()).content)
+  const tip = await createGitRecord(owner, { anbot: 1, type: 'git-update',
+    repo: { format: 'anproto', id: seed.id }, ref: 'refs/heads/main',
+    objectFormat: 'sha1', commit: second.commit, bundle: info.bundle })
+  const legacy = { hash: Buffer.from(seed.id, 'base64').toString('base64url'), commit: second.commit }
+  let reader = await relay('reader', [first.hash, second.hash, legacy.hash].join(','))
+  for (const record of [seed, tip]) {
+    const result = await fetch(reader.origin + '/records', { method: 'POST', body: JSON.stringify(record) })
+    assert.ok(result.ok, await result.text())
+  }
   const url = repo => reader.origin + '/git/' + repo.hash + '.git'
   const status = async (repo, service = 'git-upload-pack') =>
     (await fetch(url(repo) + '/info/refs?service=' + service)).status
@@ -96,6 +110,7 @@ test('a single relay serves both repository hashes using only complete local Git
   for (const hash of await readdir(join(source.dir, 'andfs-blocks'))) {
     if (hash !== later.bundle.id) await putBlock(hash, await readFile(join(source.dir, 'andfs-blocks', hash)))
   }
+  await ready(legacy)
   await ready(first)
   await ready(second)
   await copyRecord(third.updateId)
