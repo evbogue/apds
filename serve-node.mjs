@@ -14,6 +14,7 @@ import { openMediaMetadata } from './lib/media-metadata.mjs'
 import { openRecordInventory } from './lib/record-inventory.mjs'
 import { openRelayStore } from './lib/relay-node-store.mjs'
 import { openDirectoryStore } from './lib/durable-node.mjs'
+import { localGitClones } from './lib/local-git-clones.mjs'
 import { openContentSignature } from './cli/core.mjs'
 
 const { APDS_DATA_DIR, APDS_HOST = '127.0.0.1', APDS_PORT = '9000', APDS_PEER } = process.env
@@ -66,11 +67,15 @@ async function openSignature(envelope) {
 
 const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip, openSignature })
 const records = openRecordInventory(apds, store, relay.publishRecord)
+const clones = process.env.APDS_SERVE_GIT_CLONES === '1'
+  ? localGitClones({ dataDir: APDS_DATA_DIR, repositories, records, blocks: andfsBlocks,
+    recordReset: () => apds.getRecordReset() }) : null
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
 const server = createServer(async (incoming, outgoing) => {
   try {
     const url = new URL(incoming.url, 'http://relay.invalid')
+    if (clones?.handle(incoming, outgoing, url)) return
     const request = new Request(url, {
       method: incoming.method,
       headers: incoming.headers,
@@ -117,17 +122,22 @@ server.on('upgrade', (request, socket, head) => {
 
 server.listen(Number(APDS_PORT), APDS_HOST, () => {
   const { address, port } = server.address()
+  clones?.start()
   console.log(`APDS Node listening on ${address}:${port}`)
 })
 const stopPeer = APDS_PEER ? connectPeer(relay, APDS_PEER) : null
 function shutdown() {
+  clones?.stop()
   stopPeer?.()
   relay.stop()
   for (const ws of peers.clients) ws.terminate()
   peers.close()
   for (const ws of gitPeers.clients) ws.terminate()
   gitPeers.close()
-  server.close(() => process.exit(0))
+  server.close(async () => {
+    await clones?.close()
+    process.exit(0)
+  })
 }
 process.once('SIGINT', shutdown)
 process.once('SIGTERM', shutdown)

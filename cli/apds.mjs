@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { bundlePayloadPlan, incrementalBundleFormat } from './git-bundles.mjs'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
@@ -39,6 +39,7 @@ import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
 import { openReplicationRoom } from './vendor/apds/trystero.mjs'
 import { describeRepositories, pushToPeers, withBlockFallback, withBlockPeers, withGitPeers } from './peer-git.mjs'
 import { serveGitRead } from './git-read-http.mjs'
+import { serveGit } from './git-http-backend.mjs'
 
 
 const help = `Usage:
@@ -77,73 +78,6 @@ no --peer is supplied. Set ANBOT_APDS_ORIGIN to your local APDS relay.
 With --sync-from, the server pulls from the peer on a loop, every 60 seconds
 unless --sync-interval says otherwise, and bootstraps from the peer when the
 data directory holds no selection yet.`
-
-function serveGit(request, response, bare, endpoint, query, write = false) {
-  const child = spawn('git', [...gitOptions, '-c', `http.receivepack=${write}`, 'http-backend'], {
-    env: {
-      ...gitEnv,
-      GIT_PROJECT_ROOT: dirname(bare),
-      GIT_HTTP_EXPORT_ALL: '1',
-      PATH_INFO: `/${basename(bare)}${endpoint}`,
-      REQUEST_METHOD: request.method,
-      QUERY_STRING: query,
-      CONTENT_TYPE: request.headers['content-type'] ?? '',
-      CONTENT_LENGTH: request.headers['content-length'] ?? '',
-      HTTP_GIT_PROTOCOL: request.headers['git-protocol'] ?? '',
-      REMOTE_ADDR: request.socket.remoteAddress ?? ''
-    },
-    stdio: ['pipe', 'pipe', 'inherit']
-  })
-
-  function fail() {
-    if (response.headersSent) response.destroy()
-    else response.writeHead(502).end('Git backend failed\n')
-    child.kill()
-  }
-
-  let headers = Buffer.alloc(0)
-  child.stdout.on('data', function readHeaders(chunk) {
-    headers = Buffer.concat([headers, chunk])
-    const end = headers.indexOf('\r\n\r\n')
-    if (end === -1) {
-      if (headers.length > 16384) fail()
-      return
-    }
-    try {
-      let status = 200
-      for (const line of headers.subarray(0, end).toString('latin1').split('\r\n')) {
-        const colon = line.indexOf(':')
-        requireThat(colon > 0, 'Invalid Git backend header')
-        const name = line.slice(0, colon)
-        const value = line.slice(colon + 1).trim()
-        if (name.toLowerCase() === 'status') status = Number(value.split(' ')[0])
-        else response.setHeader(name, value)
-      }
-      response.writeHead(status)
-      child.stdout.off('data', readHeaders)
-      const body = headers.subarray(end + 4)
-      if (!response.write(body)) {
-        child.stdout.pause()
-        response.once('drain', () => child.stdout.resume())
-      }
-      child.stdout.pipe(response)
-    } catch {
-      fail()
-    }
-  })
-  child.on('error', fail)
-  child.on('close', () => {
-    if (!response.headersSent) fail()
-  })
-  child.stdin.on('error', error => {
-    if (error.code !== 'EPIPE') fail()
-  })
-  response.on('close', () => {
-    if (!response.writableFinished) child.kill()
-  })
-  request.on('error', () => child.kill())
-  request.pipe(child.stdin)
-}
 
 // Raw file bytes are never served as executable HTML: text types stay
 // text/plain, and a sandbox policy neuters anything the browser might

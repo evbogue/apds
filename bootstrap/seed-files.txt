@@ -9,6 +9,7 @@ cli/avatar-store.mjs
 cli/chain.mjs
 cli/core.mjs
 cli/follows.mjs
+cli/git-http-backend.mjs
 cli/git-read-http.mjs
 cli/git-bundles.mjs
 cli/git-records.mjs
@@ -52,6 +53,7 @@ lib/git-gossip.mjs
 lib/git-peer.mjs
 lib/human.js
 lib/idbkv.js
+lib/local-git-clones.mjs
 lib/media-metadata.mjs
 lib/nacl-fast-es.js
 lib/partition-store.js

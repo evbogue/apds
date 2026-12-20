@@ -56,7 +56,7 @@ export async function chooseWriterPolicy(read, repoId, owner, knownId, candidate
     const emptyBase = base.body.type === 'git-repo' && base.record.id === repoId &&
       policy.base === repoId && (base.body.defaultRef ?? ref) === ref
     const updateBase = base.body.type === 'git-update' && base.body.repo.id === repoId && base.body.ref === ref &&
-      (base.body.policy === id || (id && policy.base === policies.get(id)?.base)) &&
+      ((base.body.policy ?? null) === (id ?? null) || (id && policy.base === policies.get(id)?.base)) &&
       writerAllowed(policies.get(base.body.policy), base.author, owner, ref)
     requireThat(emptyBase || updateBase, 'Invalid writer policy base')
     policies.set(next, policy)

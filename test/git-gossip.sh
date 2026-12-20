@@ -50,7 +50,7 @@ third_origin=http://127.0.0.1:$third_port
 node "$apds/test/git-gossip-link.mjs" "$link_port" "ws://127.0.0.1:$peer_port" "$scratch/gate" &
 link_pid=$!
 start_third() {
-  APDS_GIT_REPOS= APDS_PEER="$1" APDS_DATA_DIR="$scratch/third" APDS_PORT="$third_port" \
+  APDS_SERVE_GIT_CLONES=1 APDS_GIT_REPOS="$repo" APDS_PEER="$1" APDS_DATA_DIR="$scratch/third" APDS_PORT="$third_port" \
     node "$apds/serve-node.mjs" > "$scratch/third.log" &
   third_pid=$!
   wait_http "$third_origin/gossip/poll"
@@ -125,3 +125,15 @@ test "$(git -C "$scratch/restarted-clone" rev-parse HEAD)" = "$(git -C "$scratch
 cmp "$scratch/checkout/bot-binary" "$scratch/restarted-clone/bot-binary"
 git -C "$scratch/restarted-clone" fsck --full
 echo 'PASS: third relay restarted mid-transfer, recovered from neighbor with writer offline and served exact clone'
+
+# Stop the final upstream as well. Only C's replicated APDS blocks remain.
+kill "$peer_pid"
+wait "$peer_pid" 2>/dev/null || :
+peer_pid=
+http_clone="$third_origin/git/$repo.git"
+wait_http "$http_clone/info/refs?service=git-upload-pack"
+git clone -q "$http_clone" "$scratch/local-http-clone"
+test "$(git -C "$scratch/local-http-clone" rev-parse HEAD)" = "$(git -C "$scratch/checkout" rev-parse HEAD)"
+cmp "$scratch/checkout/bot-binary" "$scratch/local-http-clone/bot-binary"
+git -C "$scratch/local-http-clone" fsck --full
+echo 'PASS: smart HTTP clone served replicated local data with both upstreams offline'

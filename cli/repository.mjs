@@ -485,6 +485,7 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
       try {
         bare = await materialize(root, selection, work, store)
       } catch (error) {
+        if (!allowFallback) error.gitPolicyId = selection.policyId
         if (!allowFallback || !knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
         rmSync(work, { recursive: true, force: true })
         work = mkdtempSync(join(cache, 'publication-'))

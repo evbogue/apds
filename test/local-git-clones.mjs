@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict'
+import { execFile, spawn } from 'node:child_process'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { promisify } from 'node:util'
+import test from 'node:test'
+import { yaml } from '../lib/yaml.js'
+
+const exec = promisify(execFile)
+const git = async (...args) => (await exec('git', args, { timeout: 12000 })).stdout.trim()
+const processExit = child => new Promise(resolve => child.once('close', resolve))
+
+test('a single relay serves both repository hashes using only complete local Git bundles', { timeout: 90000 }, async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'apds-local-clone-'))
+  const running = new Map()
+  t.after(async () => {
+    for (const child of running.keys()) child.kill('SIGTERM')
+    await Promise.all(running.values())
+    await rm(scratch, { recursive: true, force: true })
+  })
+  async function relay(name, repos = '') {
+    const dir = join(scratch, name)
+    const child = spawn(process.execPath, ['serve-node.mjs'], { env: {
+      ...process.env, APDS_DATA_DIR: dir, APDS_PORT: '0', APDS_HOST: '127.0.0.1',
+      APDS_PEER: '', APDS_BLOCK_ORIGINS: '', APDS_GIT_REPOS: repos, APDS_SERVE_GIT_CLONES: repos ? '1' : ''
+    }, stdio: ['ignore', 'pipe', 'inherit'] })
+    const done = processExit(child)
+    running.set(child, done)
+    done.then(() => running.delete(child))
+    for await (const line of createInterface({ input: child.stdout })) {
+      const address = /^APDS Node listening on (.+)$/.exec(line)?.[1]
+      if (address) return { origin: 'http://' + address, dir, async stop() { child.kill('SIGTERM'); await done } }
+    }
+    throw new Error('Relay exited before startup')
+  }
+  const source = await relay('writer')
+  async function fixture(name) {
+    const work = join(scratch, name)
+    const state = join(scratch, name + '-state')
+    await mkdir(work)
+    await git('-C', work, 'init', '-q', '-b', 'main')
+    return async text => {
+      await writeFile(join(work, 'file.txt'), text + '\n')
+      await git('-C', work, 'add', 'file.txt')
+      await git('-C', work, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', text)
+      const { stdout } = await exec(process.execPath, ['cli/apds.mjs', 'publish', '--data', state,
+        '--source', work, '--branch', 'main'], { env: { ...process.env, ANBOT_APDS_ORIGIN: source.origin } })
+      const result = JSON.parse(stdout)
+      return { ...result, hash: Buffer.from(result.repoId, 'base64').toString('base64url') }
+    }
+  }
+  const a = await fixture('alpha'), b = await fixture('beta')
+  const first = await a('alpha first'), second = await b('beta first')
+  const third = await a('alpha second')
+  let reader = await relay('reader', first.hash + ',' + second.hash)
+  const url = repo => reader.origin + '/git/' + repo.hash + '.git'
+  const status = async (repo, service = 'git-upload-pack') =>
+    (await fetch(url(repo) + '/info/refs?service=' + service)).status
+  assert.equal(await status(first), 503)
+  assert.equal(await status(first, 'git-receive-pack'), 404)
+  assert.equal(await status({ hash: 'A'.repeat(43) }), 404)
+  async function copyRecord(id) {
+    const response = await fetch(source.origin + '/records/' + encodeURIComponent(id))
+    assert.equal(response.status, 200)
+    const record = await response.json()
+    const saved = await fetch(reader.origin + '/records', { method: 'POST', body: JSON.stringify(record) })
+    assert.ok(saved.ok, await saved.text())
+    return record
+  }
+  async function putBlock(hash, bytes) {
+    const response = await fetch(reader.origin + '/andfs/blocks/' + hash, { method: 'PUT', body: bytes })
+    assert.ok(response.ok)
+  }
+  async function ready(repo, commit = repo.commit) {
+    const until = Date.now() + 18000
+    while (Date.now() < until) {
+      try {
+        const refs = await git('ls-remote', url(repo), 'HEAD')
+        if (refs === commit + '\tHEAD') return
+      } catch {}
+      await sleep(200)
+    }
+    assert.fail('Expected ready Git tip ' + commit)
+  }
+  await copyRecord(first.repoId)
+  await copyRecord(second.repoId)
+  await copyRecord(first.updateId)
+  await copyRecord(second.updateId)
+  const later = await yaml.parse((await (await fetch(source.origin + '/records/' + encodeURIComponent(third.updateId))).json()).content)
+  // Keep the new manifest out of local APDS until after the writer stops.
+  // All block transfers here are explicit and no upstream is configured.
+  const withheld = await readFile(join(source.dir, 'andfs-blocks', later.bundle.id))
+  for (const hash of await readdir(join(source.dir, 'andfs-blocks'))) {
+    if (hash !== later.bundle.id) await putBlock(hash, await readFile(join(source.dir, 'andfs-blocks', hash)))
+  }
+  await ready(first)
+  await ready(second)
+  await copyRecord(third.updateId)
+  await sleep(2500)
+  await ready(first)
+  await source.stop()
+
+  async function clone(repo, name, revision = repo.commit) {
+    const path = join(scratch, name)
+    await git('clone', '-q', url(repo), path)
+    assert.equal(await git('-C', path, 'rev-parse', 'HEAD'), revision)
+    await git('-C', path, 'fsck', '--full')
+    return path
+  }
+  const existing = await clone(first, 'old-tip')
+  await putBlock(later.bundle.id, withheld)
+  await ready(third)
+  await git('-C', existing, 'fetch', '-q', 'origin')
+  assert.equal(await git('-C', existing, 'rev-parse', 'origin/main'), third.commit)
+  await reader.stop()
+  reader = await relay('reader', first.hash + ',' + second.hash)
+  await ready(third)
+  await ready(second)
+  await Promise.all([clone(third, 'restarted-alpha'), clone(second, 'restarted-beta')])
+})

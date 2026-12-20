@@ -127,6 +127,25 @@ storage stay in APDS. ANBot verifies and selects the Git ref separately.
 Run `sh test/git-gossip.sh` to verify a new signed update triggers block replication
 over a normal APDS gossip connection.
 
+### Public Git clones from local APDS
+
+Set `APDS_SERVE_GIT_CLONES=1` and list the full public repository IDs in
+`APDS_GIT_REPOS` on one Node relay. Route only the read-only smart HTTP
+endpoints for `/git/<repo-hash>.git` to that relay, preserving the query string
+and the `Git-Protocol` header. The URL identifies the repository by its full
+base64url hash; no repository slug or separate port is needed.
+
+The relay replicates signed updates and missing bundle blobs in the background.
+A single serialized job prepares and verifies local bare Git repositories.
+Clone and fetch only use those prepared copies; they never contact upstream.
+A new repository returns 503 until ready; a newer incomplete update with the
+same writer policy leaves the previous complete tip available. Conflicting tips
+return 409. Writers, browser Git APIs, and old routes are unchanged; the
+clone gateway is opt-in and does not accept pushes.
+
+Run `node --test test/local-git-clones.mjs` for real clones and fetches against
+two repo hashes, including a missing bundle manifest and an offline restart.
+
 ### Node application storage
 
 - `GET /records` lists complete verified public records in stable inventory order.
