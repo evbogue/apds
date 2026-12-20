@@ -155,8 +155,12 @@ A single serialized job prepares and verifies local bare Git repositories.
 Clone and fetch only use those prepared copies; they never contact upstream.
 A new repository returns 503 until ready; a newer incomplete update with the
 same writer policy leaves the previous complete tip available. Conflicting tips
-return 409. Writers, browser Git APIs, and old routes are unchanged; the
-clone gateway is opt-in and does not accept pushes.
+return 409. The same prepared snapshots serve loopback GET and HEAD requests to
+`/api/git/<repo-hash>/<view>` and `/git/<repo-hash>/raw/<path>`. Route app
+reads to this relay. No extra reader or sync timer is needed for each repository.
+A signed revision waiting for blocks returns 409 pending. Keep the dedicated
+bootstrap reader for APDS and leave authenticated writes on the writer.
+The opt-in clone gateway does not accept pushes.
 
 Run `node --test test/local-git-clones.mjs` for real clones and fetches against
 two repo hashes, including a missing bundle manifest and an offline restart.

@@ -485,7 +485,10 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
       try {
         bare = await materialize(root, selection, work, store)
       } catch (error) {
-        if (!allowFallback) error.gitPolicyId = selection.policyId
+        if (!allowFallback) {
+          error.gitPolicyId = selection.policyId
+          error.gitPending = update && { commit: update.body.commit, updateId: update.record.id }
+        }
         if (!allowFallback || !knownSelection?.updateId || knownSelection.updateId === selection.updateId) throw error
         rmSync(work, { recursive: true, force: true })
         work = mkdtempSync(join(cache, 'publication-'))
@@ -576,9 +579,8 @@ export async function submitMergeAcceptance(root, repoHash, record, verified) {
 }
 
 // Resolve a signed revision only along the selected, materialized branch history.
-export async function publishedUpdate(root, selected, hash) {
+export async function publishedUpdate(root, selected, hash, store = createFsStore(root)) {
   const wanted = base64Encode(decodeHash(hash, 32, true))
-  const store = createFsStore(root)
   const pending = [selected.updateId]
   const seen = new Set()
   while (pending.length) {

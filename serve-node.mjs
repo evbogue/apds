@@ -87,6 +87,7 @@ const server = createServer(async (incoming, outgoing) => {
     const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
     const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?$/i.test(incoming.headers.host ?? '')
     const localWrite = local && localHost
+    if (localWrite && clones && await clones.browse(incoming, outgoing, url)) return
     const status = url.pathname === '/andfs/images/status' && request.method === 'GET' && localWrite
       ? Response.json(gitGossip.imageStatus(), { headers: { 'cache-control': 'no-store' } }) : null
     const response = status ?? await andfsBlocks(request, localWrite) ?? await media(request, localWrite)

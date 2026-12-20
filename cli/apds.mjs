@@ -8,8 +8,8 @@ import { pipeline } from 'node:stream/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
-  authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readBlobBytes, readPushAnnouncements,
-  createEmptyRepository, createFork, createProposal, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, resolveRefCommit, resolveRevision, selectedRepository, selectedRepositoryById, setGitWriters
+  authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readPushAnnouncements,
+  createEmptyRepository, createFork, createProposal, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, selectedRepository, selectedRepositoryById, setGitWriters
 } from './repository.mjs'
 import {
   createFsStore, initializeStore, listVerifiedPosts, listVerifiedRecords, loadIdentity,
@@ -38,7 +38,7 @@ import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
 import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
 import { openReplicationRoom } from './vendor/apds/trystero.mjs'
 import { describeRepositories, pushToPeers, withBlockFallback, withBlockPeers, withGitPeers } from './peer-git.mjs'
-import { serveGitRead } from './git-read-http.mjs'
+import { serveGitRead, matchRawRoute, serveSelectedRaw } from './git-read-http.mjs'
 import { serveGit } from './git-http-backend.mjs'
 
 
@@ -78,26 +78,6 @@ no --peer is supplied. Set ANBOT_APDS_ORIGIN to your local APDS relay.
 With --sync-from, the server pulls from the peer on a loop, every 60 seconds
 unless --sync-interval says otherwise, and bootstraps from the peer when the
 data directory holds no selection yet.`
-
-// Raw file bytes are never served as executable HTML: text types stay
-// text/plain, and a sandbox policy neuters anything the browser might
-// otherwise run if the URL is opened directly.
-function rawContentType(path) {
-  const extension = path.split('.').at(-1)?.toLowerCase()
-  return {
-    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-    webp: 'image/webp', svg: 'image/svg+xml'
-  }[extension] ??
-    (['md', 'markdown', 'txt', 'json', 'css', 'js', 'xml', 'html', 'htm', 'csv'].includes(extension)
-      ? 'text/plain; charset=utf-8' : 'application/octet-stream')
-}
-
-function serveRaw(response, blob, path) {
-  response.writeHead(200, {
-    'Content-Type': rawContentType(path), 'Cache-Control': 'no-store',
-    'Content-Security-Policy': 'sandbox', 'X-Content-Type-Options': 'nosniff'
-  }).end(blob.bytes)
-}
 
 // A peer node URL: HTTPS, or HTTP on loopback, with no userinfo, query,
 // or fragment. Only the origin is used, so a clone URL works too.
@@ -298,31 +278,6 @@ async function serveBlock(root, response, hash) {
     console.error(error.message)
     response.writeHead(503).end('Block unavailable\n')
   }
-}
-
-function parseWebPath(rest) {
-  const trimmed = rest.replace(/\/+$/, '')
-  if (!trimmed) return ''
-  const segments = []
-  for (const raw of trimmed.split('/')) {
-    let segment
-    try {
-      segment = decodeURIComponent(raw)
-    } catch {
-      return null
-    }
-    if (!segment || segment === '.' || segment === '..' ||
-      segment.includes('/') || segment.includes('\0')) return null
-    segments.push(segment)
-  }
-  return segments.join('/')
-}
-
-// Scoped byte URLs stay available to Wiredove and existing download links.
-function matchRawRoute(pathname) {
-  const scoped = /^\/git\/([A-Za-z0-9_-]+)(?:\/commit\/([0-9a-f]{40}))?\/raw\/(.+)$/.exec(pathname)
-  if (!scoped) return null
-  return { repoHash: scoped[1], commit: scoped[2], path: parseWebPath(scoped[3]) }
 }
 
 async function serveRawPost(root, query, response) {
@@ -609,21 +564,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       if (route) {
         try {
           const selected = await selectedRepositoryById(root, route.repoHash, verified)
-          let commit = route.commit
-          if (!commit) {
-            const rev = new URLSearchParams(query).get('rev')
-            try {
-              commit = rev === null ? resolveRefCommit(selected.bare, selected.ref)
-                : resolveRevision(selected.bare, rev)?.hash
-            } catch {
-              response.writeHead(400).end('Invalid revision\n')
-              return
-            }
-          }
-          const blob = commit && route.path && readBlobBytes(selected.bare, commit, route.path)
-          if (!blob) response.writeHead(404).end('File not found\n')
-          else if (blob.tooLarge) response.writeHead(413).end('File is too large to download\n')
-          else serveRaw(response, blob, route.path)
+          serveSelectedRaw(selected, route, query, response)
         } catch (error) {
           console.error(error.message)
           if (!response.headersSent) response.writeHead(503).end('Publication unavailable\n')
