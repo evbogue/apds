@@ -9,9 +9,22 @@ export function apdsGitStore(origin) {
     ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) &&
     url.href === url.origin + '/', 'Use a loopback ANBOT_APDS_ORIGIN')
 
-  const request = (path, options) => fetch(new URL(path, url), {
-    ...options, redirect: 'error', signal: AbortSignal.timeout(15000)
-  })
+  async function request(path, options) {
+    // The local relay can be briefly busy verifying another publication.
+    // Retry reads only. Writes retain their original error/retry semantics.
+    const attempts = !options?.method || options.method === 'GET' ? 3 : 1
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await fetch(new URL(path, url), {
+          ...options, redirect: 'error', signal: AbortSignal.timeout(15000)
+        })
+      } catch (error) {
+        if (attempt === attempts) {
+          throw new Error('Local APDS request failed: ' + (error.cause?.code ?? error.message), { cause: error })
+        }
+      }
+    }
+  }
   async function getRecord(id) {
     id = base64Encode(decodeHash(id, 32))
     const response = await request('/records/' + encodeURIComponent(id))
