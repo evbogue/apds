@@ -33,3 +33,24 @@ test('block jobs survive restart and concurrent consumers share a verified deliv
   assert.deepEqual(await readdir(join(directory, 'block-queue')), [])
   assert.deepEqual(Buffer.from(await (await blocks(new Request(path), true)).arrayBuffer()), bytes)
 })
+
+test('expired failed requests yield background slots to later blocks', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-fair-queue-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const blocks = openAndfsBlocks(directory)
+  const bytes = Buffer.from('later')
+  const digest = data => createHash('sha256').update(data).digest('base64url')
+  const target = digest(bytes)
+  for (let i = 0; i < 6; i++) blocks.enqueueBlock(digest(String(i)))
+  blocks.enqueueBlock(target)
+  const provider = async hash => {
+    if (hash === target) return bytes
+    throw Error('offline')
+  }
+  await blocks.retryQueued([provider])
+  assert.equal(blocks.readLocal(target), undefined)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now + 6000)
+  await blocks.retryQueued([provider])
+  assert.deepEqual(Buffer.from(blocks.readLocal(target)), bytes)
+})

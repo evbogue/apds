@@ -26,3 +26,24 @@ revision = 2
 await gossip.scan(new Set([socket]))
 assert.equal(queries, 2, 'changed revision must rediscover')
 console.log('PASS: git gossip discovery runs only on log revision change')
+
+// A failed historical job yields to discovery and the next job even if
+// every remote want consumes the entire time budget.
+const ids = ['a'.repeat(43), 'b'.repeat(43)]
+const attempted = []
+const originalNow = Date.now
+let time = originalNow()
+try {
+  Date.now = () => time
+  const backlog = createGitGossip({
+    apds, repositories: [],
+    blocks: { async fetchBlock(id) { attempted.push(id); time += 2500; throw Error('offline') } },
+    gitJobs: { initialize() {}, keys: () => ids, get: id => JSON.stringify({ repo: id, manifests: [id] }) }
+  })
+  await backlog.scan([socket])
+  assert.deepEqual(attempted, [ids[0]])
+  revision++
+  await backlog.scan([socket])
+  assert.deepEqual(attempted, ids)
+  assert.equal(queries, 4)
+} finally { Date.now = originalNow }
