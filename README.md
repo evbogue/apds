@@ -4,6 +4,21 @@ A personal data server (pds) for ANProto https://anproto.com/
 
 Try it at https://apds.anproto.com/ 
 
+## Quick start: run a full APDS node
+
+With Node.js 22+, npm, and Git:
+
+```sh
+git clone https://anproto.com/git/ED1ltVKDC7TuRI-AW32V24gOIWuQ8_gVEa_KHHe3Jsg.git apds &&
+sh apds/bootstrap/full-node.sh
+```
+
+Already cloned? Run `sh bootstrap/full-node.sh` from the checkout. No existing
+PDS or account is required. The script installs locked dependencies, starts
+APDS at `http://127.0.0.1:9000`, and connects to `wss://apds.anproto.com`.
+See the [bootstrap guide](bootstrap/README.md) for storage, offline startup,
+and serving Git clones from local data.
+
 ---
 MIT
 
@@ -106,10 +121,6 @@ By default it sends `{ type: "anproto", sigs: ["...==", ...] }` (batched + throt
 Notes:
 - The server writes `subscriptions.json` and `vapid.json` locally.
 - Set `VAPID_SUBJECT` (e.g. `mailto:you@example.com` or `https://your.site`) if you don’t want the default.
-
-To start a local relay with one command from a checkout, run
-`sh bootstrap/full-node.sh`. See the [bootstrap guide](bootstrap/README.md)
-for fresh installs, peer defaults, and Git clone URLs.
 
 ### Git peer requests
 
