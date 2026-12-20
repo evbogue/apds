@@ -27,7 +27,7 @@ function git(cwd, ...args) {
       env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
     }).trimEnd()
   } catch (error) {
-    throw new Error(error.stderr?.trim() || error.message)
+    throw new Error(error.stderr?.trim() || error.message, { cause: error })
   }
 }
 
@@ -50,8 +50,15 @@ function gitOrNull(cwd, ...args) {
 }
 
 function verifyFastForward(repository, previous, commit) {
-  requireThat(gitOrNull(repository, 'merge-base', '--is-ancestor', previous, commit) !== null,
-    'Git update must fast-forward the selected commit')
+  try {
+    git(repository, 'merge-base', '--is-ancestor', previous, commit)
+  } catch (error) {
+    // Only exit 1 establishes non-ancestry. Missing objects or process
+    // errors must remain retryable.
+    if (error.cause?.status !== 1) throw error
+    throw Object.assign(Error('Git update must fast-forward the selected commit'),
+      { nonFastForward: true })
+  }
 }
 
 async function verifyAcceptedProposal(read, repoId, owner, update, signer, gitRepo) {

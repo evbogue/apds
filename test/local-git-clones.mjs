@@ -65,7 +65,9 @@ test('a single relay serves both repository hashes using only complete local Git
     repo: { format: 'anproto', id: seed.id }, ref: 'refs/heads/main',
     objectFormat: 'sha1', commit: second.commit, bundle: info.bundle })
   const legacy = { hash: Buffer.from(seed.id, 'base64').toString('base64url'), commit: second.commit }
-  let reader = await relay('reader', [first.hash, second.hash, legacy.hash].join(','))
+  const broken = await createGitRecord(owner, { anbot: 1, type: 'git-repo', name: 'rewind' })
+  const brokenHash = Buffer.from(broken.id, 'base64').toString('base64url')
+  let reader = await relay('reader', [first.hash, second.hash, legacy.hash, brokenHash].join(','))
   for (const record of [seed, tip]) {
     const result = await fetch(reader.origin + '/records', { method: 'POST', body: JSON.stringify(record) })
     assert.ok(result.ok, await result.text())
@@ -101,7 +103,7 @@ test('a single relay serves both repository hashes using only complete local Git
   }
   await copyRecord(first.repoId)
   await copyRecord(second.repoId)
-  await copyRecord(first.updateId)
+  const initial = await yaml.parse((await copyRecord(first.updateId)).content)
   await copyRecord(second.updateId)
   const later = await yaml.parse((await (await fetch(source.origin + '/records/' + encodeURIComponent(third.updateId))).json()).content)
   // Keep the new manifest out of local APDS until after the writer stops.
@@ -145,6 +147,23 @@ test('a single relay serves both repository hashes using only complete local Git
   assert.equal((await api('blob', '?path=absent')).status, 404)
   await git('-C', existing, 'fetch', '-q', 'origin')
   assert.equal(await git('-C', existing, 'rev-parse', 'origin/main'), third.commit)
+  // All objects exist, but the middle signed edge goes backwards.
+  let previous = null
+  for (const data of [null, later, initial, later]) {
+    const record = data ? await createGitRecord(owner, {
+      anbot: 1, type: 'git-update', repo: { format: 'anproto', id: broken.id },
+      ref: 'refs/heads/main', objectFormat: 'sha1', commit: data.commit,
+      bundle: data.bundle, previous
+    }) : broken
+    const saved = await fetch(reader.origin + '/records', { method: 'POST', body: JSON.stringify(record) })
+    assert.ok(saved.ok, await saved.text())
+    if (data) previous = record.id
+  }
+  await sleep(3500)
+  const rejected = await fetch(reader.origin + '/api/git/' + brokenHash + '/overview')
+  assert.equal(rejected.status, 409)
+  assert.equal((await rejected.json()).error, 'conflict')
+  assert.equal(await status({ hash: brokenHash }), 409)
   await reader.stop()
   reader = await relay('reader', first.hash + ',' + second.hash)
   await ready(third)
