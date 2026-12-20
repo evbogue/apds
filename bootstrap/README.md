@@ -7,6 +7,31 @@ read-only Git from the recovered objects. Some shared CLI and relay modules
 also implement social operations. They are included because the existing
 entry points import them at startup.
 
+## Start a full local APDS relay
+
+With Node.js 22+, npm, and Git installed, run this from a machine without
+an existing PDS:
+
+```sh
+git clone https://anproto.com/git/ED1ltVKDC7TuRI-AW32V24gOIWuQ8_gVEa_KHHe3Jsg.git apds && sh apds/bootstrap/full-node.sh
+```
+
+From an existing checkout, just run `sh bootstrap/full-node.sh`. It installs
+locked dependencies without running npm lifecycle scripts, then runs a local
+relay in the foreground at `http://127.0.0.1:9000`. It saves signed records and
+verified blobs under `$XDG_DATA_HOME/apds` (default `~/.local/share/apds`), connects
+to `wss://apds.anproto.com`, and does not require an account or create a system
+service. Stop it with Ctrl+C; rerunning the script reuses the same data.
+
+The node replicates eligible repositories from its peer by default. To limit
+replication to specific repositories and serve them directly over Git HTTP,
+run `APDS_GIT_REPOS=<full-repo-hash> sh bootstrap/full-node.sh` (use a
+comma-separated list for more than one). Once the local relay finishes
+verifying a repo, its clone URL is
+`http://127.0.0.1:9000/git/<full-repo-hash>.git`. Set `APDS_PEER=''` to start
+offline, or set it to a different peer. Existing relay commands keep their
+defaults; these bootstrap defaults apply only to this script.
+
 ## Prepare a seed repository
 
 From a clean APDS source checkout, export a reviewed revision into a new empty

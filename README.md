@@ -107,6 +107,10 @@ Notes:
 - The server writes `subscriptions.json` and `vapid.json` locally.
 - Set `VAPID_SUBJECT` (e.g. `mailto:you@example.com` or `https://your.site`) if you don’t want the default.
 
+To start a local relay with one command from a checkout, run
+`sh bootstrap/full-node.sh`. See the [bootstrap guide](bootstrap/README.md)
+for fresh installs, peer defaults, and Git clone URLs.
+
 ### Git peer requests
 
 The Node relay exposes a read-only WebSocket at `/andfs/peer` for ANBot Git
