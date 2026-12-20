@@ -106,6 +106,7 @@ export function createFsStore(root) {
       return apdsStore().publishPublicRecord(record)
     },
     publicRecords: () => apdsStore().publicRecords(),
+    gitRecords: repo => apdsStore().gitRecords(repo),
     async getSelection() {
       const bytes = readOptional(join(root, 'selected.json'))
       return bytes && parseJson(bytes)

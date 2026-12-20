@@ -426,28 +426,24 @@ export async function selectedRepository(root, verified) {
 export async function selectedRepositoryById(root, repoHash, verified, { allowFallback = true, store = createFsStore(root) } = {}) {
   requireThat(/^[A-Za-z0-9_-]{43}$/.test(repoHash), 'Invalid repository hash')
   let repoRecord
-  for await (const record of store.publicRecords()) {
-    if (recordPath(record.id) === repoHash && await peekRecordType(record.content) === 'git-repo') {
-      repoRecord = record
-      break
-    }
-  }
-  requireThat(repoRecord, 'Repository not found')
-  const repoId = repoRecord.id
-  const owner = recordAuthor(repoRecord)
-  const { body: repo } = await verifyGitRecord(repoRecord, owner)
-  const repoSelections = join(root, 'repo-selections')
-  const durable = readState(root, 'selected.json')
-  const knownSelection = durable?.repoId === repoRecord.id
-    ? durable : readState(repoSelections, repoHash + '.json')
   const all = []
-  for await (const record of store.publicRecords()) {
-    if (!isGitRecordType(await peekRecordType(record.content))) continue
+  const records = store.gitRecords ? store.gitRecords(repoHash) : store.publicRecords()
+  for await (const record of records) {
     try {
+      if (!isGitRecordType(await peekRecordType(record.content))) continue
       const { body } = await verifyGitRecord(record, recordAuthor(record))
+      if (body.type === 'git-repo' && recordPath(record.id) === repoHash) repoRecord = { record, body }
       all.push({ record, body })
     } catch { /* Ignore unrelated or malformed records. */ }
   }
+  requireThat(repoRecord, 'Repository not found')
+  const { id: repoId } = repoRecord.record
+  const owner = recordAuthor(repoRecord.record)
+  const repo = repoRecord.body
+  const repoSelections = join(root, 'repo-selections')
+  const durable = readState(root, 'selected.json')
+  const knownSelection = durable?.repoId === repoId
+    ? durable : readState(repoSelections, repoHash + '.json')
   const ref = repo.defaultRef ?? 'refs/heads/master'
   const candidates = all.filter(({ body }) => body.repo?.id === repoId)
   const knownPolicy = knownSelection?.repoId === repoId ? knownSelection.policyId : null

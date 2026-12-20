@@ -47,23 +47,30 @@ export function apdsGitStore(origin) {
     return response.status === 201
   }
 
+  async function *publicRecords(repo) {
+    let cursor = '0'
+    while (true) {
+      const params = new URLSearchParams({ after: cursor, ...(repo ? { repo } : {}) })
+      const response = await request('/records?' + params)
+      requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
+      const page = await response.json()
+      // Older relays ignore the repo query and return the unscoped page.
+      // Treat that as legacy only on the first page; never mix inventories.
+      if (repo && cursor === '0' && page.repo === undefined) repo = undefined
+      requireThat(page.repo === repo && Array.isArray(page.records) && page.records.length <= 100 &&
+        typeof page.cursor === 'string' && typeof page.more === 'boolean' &&
+        (!page.more || page.cursor !== cursor), 'Invalid APDS record page')
+      yield* page.records
+      if (!page.more) return
+      cursor = page.cursor
+    }
+  }
+
   return {
     getRecord,
     publishPublicRecord: publishRecord,
-    async *publicRecords() {
-      let cursor = '0'
-      while (true) {
-        const response = await request('/records?after=' + encodeURIComponent(cursor))
-        requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
-        const page = await response.json()
-        requireThat(Array.isArray(page.records) && page.records.length <= 100 &&
-          typeof page.cursor === 'string' && typeof page.more === 'boolean' &&
-          (!page.more || page.cursor !== cursor), 'Invalid APDS record page')
-        yield* page.records
-        if (!page.more) return
-        cursor = page.cursor
-      }
-    },
+    publicRecords,
+    gitRecords(repo) { return publicRecords(repo) },
     async putRecord(id, bytes) {
       const record = parseJson(bytes)
       requireThat(record.id === id, 'APDS record ID mismatch')
