@@ -42,7 +42,7 @@ async function launch(t, runtime, env) {
     const publicKey = output.match(/pubkey: (\S+)/)?.[1]
     return port && publicKey && { port, publicKey }
   }, `${runtime} did not start`)
-  return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}`, publicKey, stop, connected: () => output.includes('CONNECTED!') }
+  return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}`, publicKey, stop, logs: () => output, connected: () => output.includes('CONNECTED!') }
 }
 
 async function record(keypair, label) {
@@ -139,11 +139,14 @@ test('Node relay retries a peer that is offline at startup', { timeout: 15000 },
     ...env, APDS_DATA_DIR: join(directory, 'dialer'), APDS_PORT: '0',
     APDS_PEER: `ws://127.0.0.1:${port}`
   })
-  await delay(300)
+  await waitFor(() => dialer.logs().includes('Retrying in 1s'), 'missing retry diagnostic')
+  assert.match(dialer.logs(), /WebSocket handshake failed for ws:\/\/127\.0\.0\.1:/)
+  assert.equal(dialer.connected(), false)
   const listener = await launch(t, 'node', {
     ...env, APDS_DATA_DIR: join(directory, 'listener'), APDS_PORT: String(port), APDS_PEER: ''
   })
   await waitFor(() => listener.connected() && dialer.connected(), 'peer did not reconnect')
+  assert.match(dialer.logs(), /CONNECTED! upstream peer/)
   const item = await record(await an.gen(), 'signed after reconnect')
   await publish(listener, item.body, item.signature)
   await verify(dialer, item)
@@ -231,6 +234,7 @@ test('Node relay shuts down cleanly with peering disabled', { timeout: 10000 }, 
   child.stdout.on('data', text => { output += text })
   child.stderr.on('data', text => { output += text })
   await waitFor(() => output.includes('APDS Node listening'), 'relay did not start')
+  await waitFor(() => output.includes('[peer] Offline mode'), 'missing offline status')
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   child.kill('SIGTERM')
   assert.deepEqual(await exit, { code: 0, signal: null }, output)

@@ -102,11 +102,11 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     }, 1000)
   }
 
-  const apdsbot = (ws) => {
+  const apdsbot = (ws, upstream = false) => {
     sockets.add(ws)
     ws.onopen = async () => {
       scheduleLegacyImageScan()
-      console.log('CONNECTED!')
+      if (!upstream) console.log('CONNECTED! inbound peer')
     }
     ws.onmessage = async (m) => {
       try {
@@ -122,7 +122,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
     }
     const disconnected = () => {
-      if (sockets.delete(ws)) console.log('DISCONNECTED!')
+      if (sockets.delete(ws) && !upstream) console.log('[relay] inbound peer disconnected')
     }
     ws.onclose = disconnected
     ws.onerror = disconnected
@@ -352,16 +352,30 @@ export function connectPeer(relay, url, onConnect) {
   let socket
   let retry
   let stopped = false
+  // Never print credentials, paths or query tokens from the peer URL.
+  const peer = endpoint.origin
   const connect = () => {
+    console.log('[peer] Connecting to', peer)
+    let opened = false
     const current = new WebSocket(endpoint)
     socket = current
     current.binaryType = 'arraybuffer'
-    relay.attachSocket(current)
+    relay.attachSocket(current, true)
+    current.addEventListener('open', () => {
+      opened = true
+      console.log('CONNECTED! upstream peer', peer)
+    })
     if (onConnect) current.addEventListener('open', () => {
       onConnect(current).catch(error => console.error('[git gossip] reconnect failed', error.message))
     })
-    const reconnect = () => {
+    const reconnect = event => {
       if (stopped || retry !== undefined || socket !== current) return
+      const failure = opened ? 'Connection lost' : 'WebSocket handshake failed'
+      const detail = event.error?.cause?.code || event.error?.code ||
+        (event.type === 'close' ? `close code ${event.code}` : event.message || event.error?.message)
+      const reason = detail ? String(detail).replace(/(?:https?|wss?):\/\/\S+/gi, '[URL]') :
+        'check network, TLS and proxy settings'
+      console.warn(`[peer] ${failure} for ${peer} (${reason}). Retrying in 1s`)
       retry = setTimeout(() => {
         retry = undefined
         connect()
