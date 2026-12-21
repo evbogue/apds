@@ -615,6 +615,13 @@ manifest, or chunk; a served ref stays on the last verified revision until
 its successor has been verified. Git's normal clone/fetch remains available
 from a serving peer.
 
+### Check a clone before proposing a change
+
+Run `git remote get-url origin` to confirm the upstream repository and
+`git rev-parse HEAD` to identify the commit you cloned. Compare it with
+`git ls-remote origin HEAD` before starting a fork. If the upstream has
+advanced, review the new commits before choosing the base for your proposal.
+
 ### Accept a pinned fork proposal
 
 The browser can publish a signed `git-repo` with `forkOf` pointing at an
