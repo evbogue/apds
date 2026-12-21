@@ -126,7 +126,13 @@ async function materialize(root, selection, directory, store = createFsStore(roo
   git(bare, 'check-ref-format', update.ref)
   for (const [index, { body }] of plan.entries()) {
     const bundle = join(directory, 'recover-' + index + '.bundle')
-    await recoverBundle(root, body.bundle.id, bundle, store)
+    try {
+      await recoverBundle(root, body.bundle.id, bundle, store)
+    } catch (error) {
+      // Only the verified selection can promote a payload plan to live work.
+      error.gitManifests = plan.map(entry => entry.body.bundle.id)
+      throw error
+    }
     try {
       const prerequisites = readBundlePrerequisites(bundle)
       const incremental = body.bundle.format === incrementalBundleFormat

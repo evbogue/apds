@@ -344,7 +344,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.
-export function connectPeer(relay, url) {
+export function connectPeer(relay, url, onConnect) {
   const endpoint = new URL(url)
   if (!['ws:', 'wss:'].includes(endpoint.protocol)) {
     throw new Error('APDS_PEER must be a WebSocket URL')
@@ -357,6 +357,9 @@ export function connectPeer(relay, url) {
     socket = current
     current.binaryType = 'arraybuffer'
     relay.attachSocket(current)
+    if (onConnect) current.addEventListener('open', () => {
+      onConnect(current).catch(error => console.error('[git gossip] reconnect failed', error.message))
+    })
     const reconnect = () => {
       if (stopped || retry !== undefined || socket !== current) return
       retry = setTimeout(() => {

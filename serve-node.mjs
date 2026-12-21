@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { verifyGitRecord } from './cli/git-records.mjs'
 import { createServer } from 'node:http'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
@@ -66,10 +68,36 @@ async function openSignature(envelope) {
 }
 
 const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip, openSignature })
-const records = openRecordInventory(apds, store, relay.publishRecord)
+// Only remember updates admitted by the loopback writer. Reannounce the
+// original signed tip on the configured outbound connection, never to
+// arbitrary connecting browsers. Peers request dependencies normally.
+const outgoing = APDS_PEER ? openDirectoryStore(join(APDS_DATA_DIR, 'git-outgoing')) : null
+outgoing?.initialize()
+const records = openRecordInventory(apds, store, async record => {
+  if (outgoing && /^type:\s*git-update\s*$/m.test(record.content)) {
+    const author = record.signature.slice(0, 44)
+    const verified = await verifyGitRecord(record, author).catch(() => null)
+    if (verified?.body.type === 'git-update') {
+      const { repo, ref } = verified.body
+      const key = createHash('sha256').update(JSON.stringify([repo.id, ref, author])).digest('base64url')
+      outgoing.put(key, Buffer.from(record.id), { replace: true })
+    }
+  }
+  await relay.publishRecord(record)
+})
+async function announceTips(socket) {
+  for (const key of outgoing.keys()) {
+    if (socket.readyState !== 1) return
+    const id = Buffer.from(outgoing.get(key, 44)).toString()
+    const record = await records.readGitEnvelope(id)
+    if (!record || socket.readyState !== 1) continue
+    socket.send(record.content)
+    socket.send(record.signature)
+  }
+}
 const clones = process.env.APDS_SERVE_GIT_CLONES === '1'
   ? localGitClones({ dataDir: APDS_DATA_DIR, repositories, records, blocks: andfsBlocks,
-    recordReset: () => apds.getRecordReset() }) : null
+    wantGit: gitGossip.wantGit, recordReset: () => apds.getRecordReset() }) : null
 const peers = new WebSocketServer({ noServer: true })
 const gitPeers = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 })
 const server = createServer(async (incoming, outgoing) => {
@@ -126,7 +154,7 @@ server.listen(Number(APDS_PORT), APDS_HOST, () => {
   clones?.start()
   console.log(`APDS Node listening on ${address}:${port}`)
 })
-const stopPeer = APDS_PEER ? connectPeer(relay, APDS_PEER) : null
+const stopPeer = APDS_PEER ? connectPeer(relay, APDS_PEER, announceTips) : null
 function shutdown() {
   clones?.stop()
   stopPeer?.()

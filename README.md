@@ -139,6 +139,21 @@ Admitted Git transfers are persisted in the relay data directory. After restart 
 should restrict its recovery work to selected repository IDs. The log and
 storage stay in APDS. ANBot verifies and selects the Git ref separately.
 
+A Node publisher with `APDS_PEER` remembers the ID of the last locally
+submitted signed update for each repository, ref and author in `git-outgoing`.
+When that connection opens it sends the saved content and signature again.
+The receiver requests the bytes it lacks on the regular gossip connection.
+No new signed update or social announcement is generated. This is a
+reconnect mechanism, not a receipt for remote storage.
+
+For enrolled clone repositories the reader passes the authorized bundle
+plan to the shared scheduler when preparation encounters missing bytes.
+Two workers pull current chunks independently of historical scans, rotate
+between stalled repositories, and reuse verified data after a restart.
+A peer with the requested blocks still needs to be online.
+
+Run `node --test test/git-offline-gossip.mjs` to exercise offline publication,
+a publisher restart, a backlog, a withheld chunk and a clone after disconnect.
 Run `sh test/git-gossip.sh` to verify a new signed update triggers block replication
 over a normal APDS gossip connection.
 
