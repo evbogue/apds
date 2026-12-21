@@ -49,6 +49,49 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$peer_port" node "$cli" clone "$repo" "$scra
   --data "$scratch/reader" --peer "ws://127.0.0.1:$peer_port" >"$scratch/cloned"
 test "$(git -C "$scratch/clone" rev-parse HEAD)" = "$commit"
 git -C "$scratch/clone" fsck --full >/dev/null
+# From a fresh contributor home, infer both signed pins and remember the peer.
+(
+  export HOME="$scratch/contributor"
+  mkdir "$HOME"
+  node "$cli" fork "$repo" "$scratch/contribution" --peer "ws://127.0.0.1:$peer_port"
+  cd "$scratch/contribution"
+  printf 'Contributor change\n' >>README.md
+  git -c user.name=Contributor -c user.email=test@example.invalid commit -qam Contribution
+  if node "$cli" propose 2>"$scratch/early"; then exit 1; fi
+  grep -q 'publish' "$scratch/early"
+  node "$cli" publish >"$scratch/contributed"
+  node "$cli" publish >"$scratch/retried"
+  node "$cli" propose >"$scratch/proposal"
+  hash=$(node - "$scratch" "$update" <<'JS'
+const assert = require('node:assert/strict')
+const read = file => JSON.parse(require('fs').readFileSync(process.argv[2] + '/' + file))
+const tip = read('contributed'), proposal = read('proposal')
+assert.equal(read('retried').updateId, tip.updateId)
+assert.equal(proposal.upstream.update, process.argv[3])
+assert.equal(proposal.fork.update, tip.updateId)
+assert(proposal.proposalId && proposal.peers.some(peer => peer.confirmed))
+console.log(tip.repo)
+JS
+)
+  ANBOT_APDS_ORIGIN="http://127.0.0.1:$peer_port" node "$cli" clone "$hash" "$scratch/check" --peer "ws://127.0.0.1:$peer_port"
+  test "$(git rev-parse HEAD)" = "$(git -C "$scratch/check" rev-parse HEAD)"
+  git -C "$scratch/check" fsck --full
+  printf 'Second change\n' >>README.md
+  git -c user.name=Contributor -c user.email=test@example.invalid commit -qam Followup
+  if node "$cli" propose 2>"$scratch/stale"; then exit 1; fi
+  grep -q 'publish' "$scratch/stale"
+  node "$cli" publish >"$scratch/second"
+  node "$cli" propose >"$scratch/second-proposal"
+  node - "$scratch" "$hash" "$(git rev-parse HEAD)" <<'JS'
+const assert = require('node:assert/strict')
+const read = file => JSON.parse(require('fs').readFileSync(process.argv[2] + '/' + file))
+const tip = read('second'), proposal = read('second-proposal')
+assert.equal(tip.repo, process.argv[3])
+assert.equal(proposal.fork.commit, process.argv[4])
+assert.equal(proposal.fork.update, tip.updateId)
+assert.deepEqual(proposal.upstream, read('proposal').upstream)
+JS
+)
 
 # Fork + proposal via CLI, replicated to the peer.
 printf 'fork change\n' >>"$scratch/source/README.md"

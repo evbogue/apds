@@ -30,7 +30,7 @@ import { isPostMediaUpload, mediaStore } from './media-store.mjs'
 import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
 import { avatarStore } from './avatar-store.mjs'
 import { serveWiredoveImage } from './wiredove-image.mjs'
-import { updateParents } from './git-writers.mjs'
+import { readSignedGitRecord, updateParents } from './git-writers.mjs'
 import { peekRecordType, verifyGitRecord } from './git-records.mjs'
 import { wiredoveGossip } from './wiredove-http.mjs'
 import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
@@ -47,6 +47,8 @@ const help = `Usage:
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
   apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--incremental] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
   apds publish --data DIR --retry-update ID --peer WS_URL [--peer WS_URL ...]
+  apds fork HASH [directory] [--name NAME] [--peer WS_URL ...]
+  apds publish | apds propose   (inside a fork checkout)
   apds fork    --data DIR --source CHECKOUT --branch BRANCH --upstream HASH --upstream-update ID --upstream-commit SHA [--name NAME] [--identity-data DIR] [--peer WS_URL ...]
   apds propose --data DIR --upstream HASH --upstream-update ID --upstream-commit SHA --fork HASH --fork-update ID --fork-commit SHA [--identity-data DIR] [--peer WS_URL ...]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
@@ -73,7 +75,7 @@ const help = `Usage:
   apds follows --data DIR
 
 The default listen address is 127.0.0.1:8787. The data directory's parent must exist.
-Hash clone and pull use ANBOT_GIT_PEERS (comma-separated WebSocket URLs) when
+Hash clone, fork and pull use ANBOT_GIT_PEERS (comma-separated WebSocket URLs) when
 no --peer is supplied. Set ANBOT_APDS_ORIGIN to your local APDS relay.
 With --sync-from, the server pulls from the peer on a loop, every 60 seconds
 unless --sync-interval says otherwise, and bootstraps from the peer when the
@@ -773,6 +775,82 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
   return pushToPeers(peers, { records, blocks, bundleByUpdate, repo: recordPath(repoId), update: recordPath(updateId), ref, commit })
 }
 
+// Keep the upstream reader separate from the fork's publication history.
+async function forkCheckout(repo, directory, values) {
+  const peers = configuredPeers(values)
+  requireThat(!existsSync(directory), 'Fork destination already exists')
+  const parent = join(homedir(), '.local', 'state', 'apds-git')
+  mkdirSync(parent, { recursive: true, mode: 0o700 })
+  const root = mkdtempSync(join(parent, 'fork-'))
+  const reader = join(root, 'upstream')
+  initializeStore(reader, root)
+  await pullFromWebSocket(reader, peers, repo)
+  const selected = await selectedRepositoryById(reader, repo, new Map())
+  const { ref, updateId, commit } = selected
+  requireThat(updateId && commit, 'Fork requires a published branch')
+  const upstream = { id: base64Encode(decodeHash(repo, 32, true)), update: updateId, commit }
+  execFileSync('git', [...gitOptions, 'clone', '--no-hardlinks', '--', selected.bare, directory],
+    { env: gitEnv, stdio: 'inherit' })
+  checkoutGit(directory, 'remote', 'remove', 'origin')
+  const identity = await loadIdentity(root, true)
+  persist(root, 'fork.json', JSON.stringify({ upstream, ref, peers, name: values.name ?? basename(directory),
+    checkout: realpathSync(directory) }))
+  checkoutGit(directory, 'config', '--local', 'anproto.fork', root)
+  console.log(JSON.stringify({ directory, upstream, ref, author: identity.author }))
+}
+
+async function contribute(command, values) {
+  const source = realpathSync(checkoutGit('.', 'rev-parse', '--show-toplevel'))
+  let root
+  try {
+    root = checkoutGit(source, 'config', '--local', '--get', 'anproto.fork')
+  } catch {
+    throw Error('Run this command inside an apds fork checkout or specify --data and explicit options')
+  }
+  const state = parseJson(readFileSync(join(root, 'fork.json')))
+  const { upstream, ref, name } = state
+  requireThat(source === state.checkout, 'Use the original fork checkout')
+  requireThat(checkoutGit(source, 'symbolic-ref', 'HEAD') === ref, 'Switch to ' + ref)
+  requireThat(!checkoutGit(source, 'status', '--porcelain', '--untracked-files=no'), 'Commit your changes first')
+  const commit = checkoutGit(source, 'rev-parse', 'HEAD')
+  requireThat(commit !== upstream.commit &&
+    checkoutGit(source, 'merge-base', upstream.commit, commit) === upstream.commit,
+    'Commit a change on top of the fork base first')
+  const peers = configuredPeers({ peer: values.peer ?? state.peers })
+  const identity = await loadIdentity(root)
+  const store = createFsStore(root)
+  const selection = await store.getSelection()
+  const branch = ref.slice('refs/heads/'.length)
+  let tip
+  if (selection) {
+    const repo = await readSignedGitRecord(store, selection.repoId)
+    requireThat(repo.author === identity.author && repo.body.forkOf?.update === upstream.update &&
+      repo.body.forkOf.id === upstream.id && selection.ref === ref, 'Fork selection mismatch')
+    if (selection.updateId) {
+      const update = await readSignedGitRecord(store, selection.updateId)
+      if (update.body.commit === commit) tip = { repoId: selection.repoId, updateId: selection.updateId, commit }
+    }
+  }
+  if (command === 'publish') {
+    // Retry an unchanged commit without generating another signed revision.
+    tip ??= selection
+      ? await publish(root, identity, source, branch, name, selection.updateId)
+      : await createFork(root, identity, source, branch, name, upstream)
+    const confirmations = await replicateToPeers(root, peers, [tip.repoId, tip.updateId], tip.repoId, tip.updateId)
+    persist(root, 'confirmed.json', JSON.stringify({ update: tip.updateId }), true)
+    console.log(JSON.stringify({ ...tip, repo: recordPath(tip.repoId), peers: confirmations }))
+    return
+  }
+  const confirmed = join(root, 'confirmed.json')
+  requireThat(tip && existsSync(confirmed) && parseJson(readFileSync(confirmed)).update === tip.updateId,
+    'Run apds publish for this commit before proposing')
+  const fork = { id: tip.repoId, update: tip.updateId, commit }
+  const result = await createProposal(root, identity, upstream, fork)
+  const confirmations = await replicateToPeers(root, peers,
+    [upstream.id, upstream.update, fork.id, fork.update, result.proposalId], fork.id, fork.update)
+  console.log(JSON.stringify({ ...result, peers: confirmations }))
+}
+
 async function main() {
   const [command, ...args] = process.argv.slice(2)
   if (!command || command === '--help' || args.includes('--help')) {
@@ -787,7 +865,7 @@ async function main() {
     'profile', 'media', 'discover', 'fork', 'propose'].includes(command), help)
   // A URL-safe hash can start with a dash. Consume the leading positional
   // hash before parseArgs so a valid ID is never interpreted as an option.
-  const hashClone = command === 'clone' && /^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9+/]{43}=)$/.test(args[0] ?? '')
+  const hashClone = ['clone', 'fork'].includes(command) && /^(?:[A-Za-z0-9_-]{43}|[A-Za-z0-9+/]{43}=)$/.test(args[0] ?? '')
     ? peerRepoId(args.shift()) : null
   const options = {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
@@ -875,7 +953,16 @@ async function main() {
   }
   if (['sync', 'serve', 'discover'].includes(command)) options.peer = { type: 'string', multiple: true }
   if (['sync', 'serve'].includes(command)) options.repo = { type: 'string' }
-  const { values, positionals } = parseArgs({ args, options, allowPositionals: command === 'clone' })
+  const { values, positionals } = parseArgs({ args, options, allowPositionals: command === 'clone' || !!hashClone })
+  if (command === 'fork' && hashClone) {
+    requireThat(positionals.length <= 1 && Object.keys(values).every(key =>
+      ['name', 'peer', 'host', 'port'].includes(key)), 'Use fork HASH [directory] [--name NAME] [--peer URL]')
+    return forkCheckout(hashClone, resolve(positionals[0] ?? hashClone), values)
+  }
+  if (['publish', 'propose'].includes(command) && !values.data &&
+      Object.keys(values).every(key => ['peer', 'host', 'port'].includes(key))) {
+    return contribute(command, values)
+  }
   if (command === 'discover') {
     const roomName = values['trystero-room']
     requireThat(Boolean(values.peer?.length) !== Boolean(roomName) && !values['trystero-repo'],

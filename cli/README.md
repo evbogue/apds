@@ -17,6 +17,47 @@ filesystem that supports hard links, atomic rename, and directory sync. No
 packages or build artifacts are required. Install Node.js and Git before going
 offline.
 
+## Fork a repository and propose a change
+
+Start a local APDS relay first. Keep it running with the same storage for
+each step. Configure the local store and a peer that serves the upstream
+repository. For example, to contribute to APDS:
+
+```sh
+export ANBOT_APDS_ORIGIN=http://127.0.0.1:9000
+export ANBOT_GIT_PEERS=wss://apds.anproto.com
+apds fork ED1ltVKDC7TuRI-AW32V24gOIWuQ8_gVEa_KHHe3Jsg my-apds
+cd my-apds
+# Edit files, then stage and commit your changes with Git.
+git add cli/README.md
+git commit -m "Clarify the CLI instructions"
+apds publish
+apds propose
+```
+
+The last two commands send signed records to the selected peers. Use your
+own peer for private testing. A proposal identifies the original upstream
+revision and the published fork revision. Only a maintainer can accept it.
+
+- `apds fork HASH [directory]` verifies the upstream branch, checks it out
+  and creates a fresh signing identity. The default directory is the hash.
+  Use `--name NAME` to override the directory name as the public fork name.
+  The first publication creates the signed fork record.
+- `apds publish` publishes the committed branch and prints a URL-safe
+  `repo` hash. Share it with other users of the same peer for
+  `apds clone HASH`. A peer confirmation does not guarantee an HTTPS gateway.
+  Retry the same commit to resend it without creating another revision.
+- `apds propose` requires a confirmed publication of the current commit.
+  Share the returned `proposalId` with the maintainer. For follow-up changes,
+  commit on the same branch, publish, then propose again. If upstream has
+  advanced, review its changes and fork the new base before proposing.
+
+The checkout remembers the peers used at fork time. Repeat `--peer URL` to
+override them for one command. Keep the checkout in place and protect the
+private state directory shown by `git config --local --get anproto.fork`.
+It contains the signing key and belongs outside the source tree. The
+explicit commands below remain available for separately managed identities.
+
 ## Publish and serve
 
 Start a local APDS Node server with AndFS block support. From a Git
