@@ -154,7 +154,9 @@ server.listen(Number(APDS_PORT), APDS_HOST, () => {
   const { address, port } = server.address()
   clones?.start()
   console.log(`APDS Node listening on ${address}:${port}`)
-  if (APDS_PEER) stopPeer = connectPeer(relay, APDS_PEER, announceTips)
+  if (APDS_PEER) stopPeer = connectPeer(relay, APDS_PEER, announceTips, {
+    replicateIntervalMs: Number(process.env.APDS_REPLICATE_MS ?? 30000)
+  })
   else console.log('[peer] Offline mode (no upstream configured)')
 })
 function shutdown() {

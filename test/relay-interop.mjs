@@ -223,6 +223,38 @@ test('head discovery returns one latest signed record per author without history
 })
 
 
+test('fresh node replicates heads and previous chains from its peer', { timeout: 30000 }, async t => {
+  const sourceDir = await mkdtemp(join(tmpdir(), 'apds-replicate-source-'))
+  const freshDir = await mkdtemp(join(tmpdir(), 'apds-replicate-fresh-'))
+  t.after(() => rm(sourceDir, { recursive: true, force: true }))
+  t.after(() => rm(freshDir, { recursive: true, force: true }))
+  const source = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: sourceDir, APDS_PEER: '', APDS_GIT_REPOS: '' })
+  const a = await an.gen()
+  const b = await an.gen()
+  async function signed(key, content, timestamp) {
+    const message = new TextEncoder().encode(String(timestamp) + await an.hash(content))
+    const signature = key.slice(0, 44) + encode(nacl.sign(message, decode(key.slice(44))))
+    return { content, signature, id: await an.hash(signature) }
+  }
+  const old = await signed(a, '---\nname: A\n---\nolder post', 1700000000000)
+  const latest = await signed(a, `---\nname: A\nprevious: ${old.id}\n---\nlatest post`, 1700000000001)
+  const other = await signed(b, '---\nname: B\n---\nother author', 1700000000002)
+  for (const item of [old, latest, other]) await publish(source, item.content, item.signature)
+  // Posts predate the fresh node: push-only peering would never deliver
+  // them, so this passes only if heads replication walks the chain.
+  const fresh = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: freshDir, APDS_PEER: source.ws, APDS_GIT_REPOS: '' })
+  await waitFor(async () => {
+    const { messages } = await (await fetch(fresh.http + '/gossip/poll?since=0')).json()
+    return [old, latest, other].every(item =>
+      messages.includes(item.signature) && messages.includes(item.content))
+  }, 'fresh node did not replicate heads')
+  const { heads } = await (await fetch(fresh.http + '/gossip/heads')).json()
+  assert.deepEqual(new Set(heads.map(head => head.id)), new Set([latest.id, other.id]))
+  await fresh.stop()
+  await source.stop()
+})
+
+
 test('Node relay shuts down cleanly with peering disabled', { timeout: 10000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'apds-shutdown-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

@@ -7,7 +7,9 @@ case "${1-}" in
       'Install locked APDS dependencies and start a local relay in the foreground.' \
       'Defaults: 127.0.0.1:9000, $XDG_DATA_HOME/apds (or ~/.local/share/apds),' \
       'and wss://apds.anproto.com. Override with APDS_HOST, APDS_PORT,' \
-      'APDS_DATA_DIR, and APDS_PEER (empty means offline).' \
+      'APDS_DATA_DIR, and APDS_PEER (empty means offline). The peer is' \
+      'asked for author heads on connect and every APDS_REPLICATE_MS' \
+      '(default 30000; 0 disables) and history replicates from there.' \
       'Set APDS_GIT_REPOS to comma-separated full repo hashes for local Git HTTP.'
     exit 0 ;;
   '') ;;
