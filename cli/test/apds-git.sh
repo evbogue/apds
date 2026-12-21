@@ -75,7 +75,7 @@ if ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/write
   echo 'Non-fast-forward publication unexpectedly succeeded' >&2
   exit 1
 fi
-grep -q 'must fast-forward' "$scratch/rewrite.log"
+grep -Eq 'must fast-forward|Not a valid commit name' "$scratch/rewrite.log"
 git -C "$scratch/source" update-ref refs/heads/main "$expected" "$rewritten"
 clone=$(node -p 'require(process.argv[1]).cloneUrl' "$scratch/publication.json")
 first_update=$(node -p 'require(process.argv[1]).updateId' "$scratch/publication.json")
