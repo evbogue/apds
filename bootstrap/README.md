@@ -32,6 +32,21 @@ verifying a repo, its clone URL is
 offline, or set it to a different peer. Existing relay commands keep their
 defaults; these bootstrap defaults apply only to this script.
 
+### Check the connection
+
+`APDS Node listening` means you can use the local relay. Look for
+`CONNECTED! upstream peer` to confirm the upstream WebSocket opened.
+Replication can still be in progress. A failed handshake or a dropped
+connection is logged and retried after one second. In offline mode the
+relay skips upstream connections.
+
+On Node versions supporting `--use-env-proxy`, the bootstrap enables Node's
+environment proxy handling when `HTTPS_PROXY` or `HTTP_PROXY` is set.
+Lowercase equivalents work too. Include local peers such as `127.0.0.1`
+and `localhost` in `NO_PROXY` to reach them directly. Set
+`NODE_USE_ENV_PROXY=0` to opt out for the relay. If the script warns that
+proxy support is unavailable, upgrade Node or use a direct connection.
+
 ## Prepare a seed repository
 
 From a clean APDS source checkout, export a reviewed revision into a new empty

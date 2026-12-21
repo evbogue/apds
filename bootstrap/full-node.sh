@@ -33,4 +33,13 @@ export APDS_DATA_DIR APDS_PEER
 
 cd "$root"
 npm ci --omit=optional --ignore-scripts --prefer-offline --no-audit --no-fund
+# Enable Node's built-in proxy handling only for the relay. Respect explicit opt-outs.
+if [ -n "$APDS_PEER" ] && [ -n "${https_proxy-}${HTTPS_PROXY-}${http_proxy-}${HTTP_PROXY-}" ] && [ "${NODE_USE_ENV_PROXY-1}" = 1 ]; then
+  if node --use-env-proxy -e '' 2>/dev/null; then
+    echo '[peer] Using Node environment proxy settings (including NO_PROXY)'
+    export NODE_USE_ENV_PROXY=1
+  else
+    echo '[peer] This Node version lacks --use-env-proxy. Upgrade Node for automatic proxy support.' >&2
+  fi
+fi
 exec node serve-node.mjs

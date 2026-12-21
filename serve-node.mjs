@@ -149,12 +149,14 @@ server.on('upgrade', (request, socket, head) => {
   })
 })
 
+let stopPeer
 server.listen(Number(APDS_PORT), APDS_HOST, () => {
   const { address, port } = server.address()
   clones?.start()
   console.log(`APDS Node listening on ${address}:${port}`)
+  if (APDS_PEER) stopPeer = connectPeer(relay, APDS_PEER, announceTips)
+  else console.log('[peer] Offline mode (no upstream configured)')
 })
-const stopPeer = APDS_PEER ? connectPeer(relay, APDS_PEER, announceTips) : null
 function shutdown() {
   clones?.stop()
   stopPeer?.()
