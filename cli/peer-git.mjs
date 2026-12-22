@@ -6,7 +6,7 @@ const maxRecordBytes = 128 * 1024
 
 async function readHttpGitRecord(peerUrl, hash) {
   const id = base64Encode(decodeHash(hash, 32, true))
-  const url = new URL('/records/' + encodeURIComponent(id), peerUrl)
+  const url = new URL('/records/sync?' + new URLSearchParams({ id }), peerUrl)
   url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
   const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) })
   requireThat(response.ok && response.body, 'Git record unavailable')
@@ -17,7 +17,9 @@ async function readHttpGitRecord(peerUrl, hash) {
     buffer.set(chunk, length)
     length += chunk.length
   }
-  const record = JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)))
+  const { records } = JSON.parse(new TextDecoder().decode(buffer.subarray(0, length)))
+  requireThat(Array.isArray(records) && records.length === 1, 'Git record unavailable')
+  const [record] = records
   requireThat(record.id === id, 'Unexpected Git record ID')
   return { id, record, body: (await verifyGitRecord(record, recordAuthor(record))).body }
 }

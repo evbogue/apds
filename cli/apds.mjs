@@ -61,7 +61,7 @@ const help = `Usage:
   apds discover --peer WS_URL [--peer WS_URL ...]
   apds discover --trystero-room ROOM
   apds sync    --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID
-  apds sync    --data DIR --url NODE_URL [--wiredove [--since MS]]
+  apds sync    --data DIR --url NODE_URL [--wiredove [--since CURSOR]]
   apds sync    --data DIR --trystero-room ROOM --trystero-repo ID [--peer WS_URL ...]
   apds serve   --data DIR --trystero-room ROOM [--trystero-repo ID] [--peer WS_URL ...] [--sync-interval SECONDS]
   apds identity --data DIR
@@ -463,6 +463,24 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       return
     }
     if (request.method === 'GET') {
+      // The CLI gateway owns no independent record inventory; proxy the
+      // canonical read path to the local APDS used for storage.
+      if (pathname === '/records/sync' || pathname === '/gossip/heads/v2') {
+        try {
+          const local = new URL(process.env.ANBOT_APDS_ORIGIN)
+          requireThat(['127.0.0.1', '[::1]', 'localhost'].includes(local.hostname) &&
+            ['http:', 'https:'].includes(local.protocol), 'Use a loopback APDS origin')
+          const upstream = new URL(pathname, local)
+          upstream.search = query
+          const result = await fetch(upstream, { signal: AbortSignal.timeout(15000), redirect: 'error' })
+          response.writeHead(result.status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' })
+          response.end(await result.text())
+        } catch {
+          if (!response.headersSent) response.writeHead(503)
+          response.end()
+        }
+        return
+      }
       const gitRecord = /^\/git\/records\/([A-Za-z0-9_-]{43})$/.exec(pathname)
       if (gitRecord && !query) {
         const id = Buffer.from(gitRecord[1], 'base64url').toString('base64')
@@ -1294,14 +1312,14 @@ async function main() {
   }
 
   if (command === 'sync') {
-    requireThat(values.since === undefined || (values.wiredove && /^\d+$/.test(values.since)),
-      '--since requires --wiredove and a numeric cursor')
+    requireThat(values.since === undefined || (values.wiredove && /^[0-9a-f-]{36}:\d+$/.test(values.since)),
+      '--since requires --wiredove and an APDS sync cursor')
     requireThat(values.url, '--url is required')
     const remote = parseNodeUrl(values.url)
     initializeStore(root, dirname(root))
     await loadIdentity(root, true)
     const result = values.wiredove ? await pullWiredove(createFsStore(root), remote.origin, {
-      since: Number(values.since ?? 0),
+      since: values.since,
       follows: readFollows(root),
       admit(post) {
         const directory = resolve(root, 'wiredove-sources')

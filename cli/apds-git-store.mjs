@@ -1,3 +1,4 @@
+import { readRecordSyncPage } from '../lib/record-sync.js'
 import {
   base64Encode, decodeHash, parseJson, requireThat,
   utf8Encode, verifyBlock, verifyContentRecord
@@ -27,10 +28,12 @@ export function apdsGitStore(origin) {
   }
   async function getRecord(id) {
     id = base64Encode(decodeHash(id, 32))
-    const response = await request('/records/' + encodeURIComponent(id))
-    if (response.status === 404) return undefined
+    const response = await request('/records/sync?' + new URLSearchParams({ id }))
     requireThat(response.ok, 'APDS record read failed: HTTP ' + response.status)
-    const record = await response.json()
+    const { records } = await response.json()
+    if (!records?.length) return undefined
+    requireThat(records.length === 1, 'Invalid APDS exact-record response')
+    const [record] = records
     requireThat(record.id === id, 'APDS record ID mismatch')
     await verifyContentRecord(record, record.signature.slice(0, 44))
     return utf8Encode(JSON.stringify(record))
@@ -48,18 +51,13 @@ export function apdsGitStore(origin) {
   }
 
   async function *publicRecords(repo) {
-    let cursor = '0'
+    let cursor
     while (true) {
-      const params = new URLSearchParams({ after: cursor, ...(repo ? { repo } : {}) })
-      const response = await request('/records?' + params)
-      requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
-      const page = await response.json()
-      // Older relays ignore the repo query and return the unscoped page.
-      // Treat that as legacy only on the first page; never mix inventories.
-      if (repo && cursor === '0' && page.repo === undefined) repo = undefined
-      requireThat(page.repo === repo && Array.isArray(page.records) && page.records.length <= 100 &&
-        typeof page.cursor === 'string' && typeof page.more === 'boolean' &&
-        (!page.more || page.cursor !== cursor), 'Invalid APDS record page')
+      const page = await readRecordSyncPage(async params => {
+        const response = await request('/records/sync?' + params)
+        requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
+        return response.json()
+      }, cursor, { repo })
       yield* page.records
       if (!page.more) return
       cursor = page.cursor

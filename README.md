@@ -22,6 +22,24 @@ and serving Git clones from local data.
 ---
 MIT
 
+## Shared record synchronization
+
+HTTP catch-up for an APDS node, ANProto App, or CLI starts with
+`GET /records/sync`. Each page contains up to 100 exact signed record IDs,
+an opaque `cursor`, `more`, and `reset`. Retrieve up to eight envelopes
+at a time with repeated `id` parameters on the same route; verify signature,
+ID and content hash before storing them. Resume with `cursor`; a reset
+replays discovery without discarding previously verified records.
+
+Social posts, image/media references and Git records share this inventory.
+`repo=<base64url repository ID>` scopes the **same** inventory to one Git
+repository without scanning unrelated records. `recent=1` selects the
+last 16 complete records and returns their end cursor for a live bootstrap.
+Keep WebSocket gossip and WebRTC gossip as live transports; neither is a
+second durable inventory. Signed image and Git references resolve verified
+AndFS blocks through `/andfs/blocks/<hash>`. Git authorization and bundle
+materialization remain repository-specific, not separate post synchronization.
+
 ## Command line
 
 APDS includes the relay and the agent CLI in one Node package. Install

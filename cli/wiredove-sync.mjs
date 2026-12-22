@@ -1,4 +1,5 @@
-import { base64Encode, decodeHash, openContentSignature, requireThat, sha256, utf8Encode, verifyContentRecord } from './core.mjs'
+import { readRecordSyncPage } from '../lib/record-sync.js'
+import { base64Encode, decodeHash, requireThat, sha256, utf8Encode, verifyContentRecord } from './core.mjs'
 import { verifyWiredoveRecord } from './social.mjs'
 
 export const hashString = async text => base64Encode(await sha256(utf8Encode(text)))
@@ -69,39 +70,37 @@ export async function sendWiredove(origin, record, beforeSubmit) {
     'Wiredove relay has not confirmed the signature')
 }
 
-export async function pullWiredove(store, origin, { since = 0, follows, admit } = {}) {
-  requireThat(Number.isSafeInteger(since) && since >= 0, 'Invalid starting Wiredove cursor')
+export async function pullWiredove(store, origin, { since, follows, admit } = {}) {
+  requireThat(since === undefined || since === 0 || /^[0-9a-f-]{36}:\d+$/.test(since), 'Invalid starting APDS cursor')
+  let cursor = since || undefined
   const attempted = new Set()
   const gaps = new Set()
   let posts = 0
   let lookups = 0
 
-  async function lookup(id) {
-    requireThat(++lookups <= maxLookups, 'Wiredove lookup limit exceeded')
-    return gossip(origin, id)
+  async function request(params) {
+    const url = new URL('/records/sync', origin)
+    url.search = params
+    const response = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
+    requireThat(response.ok, 'APDS record sync failed: HTTP ' + response.status)
+    let size = 0
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    let text = ''
+    for await (const chunk of response.body) {
+      size += chunk.length
+      requireThat(size <= maxResponseBytes, 'APDS response exceeds its allowed size')
+      text += decoder.decode(chunk, { stream: true })
+    }
+    return JSON.parse(text + decoder.decode())
   }
 
-  async function accept(signature, contents, expectedId, author = signature.slice(0, 44)) {
-    const id = await hashString(signature)
-    if (signature.slice(0, 44) !== author || (expectedId && id !== expectedId)) return
-    const contentHash = signedContentHash(signature)
-    if (!contentHash) return
-    await openContentSignature(signature)
+  async function accept(record, author = record.signature.slice(0, 44)) {
     if (follows && !follows.has(author)) return
-    const content = contents.get(contentHash) ??
-      await findContent(await lookup(contentHash), contentHash)
-    if (content === undefined) {
-      gaps.add(id)
-      return
-    }
-    const record = { id, content, signature }
-    // Relay gossip can also carry signed application objects. Authenticate
-    // their bytes before deciding whether ANBot recognizes a social shape.
     await verifyContentRecord(record, author)
     let post
     try { post = await verifyWiredoveRecord(record) } catch { return }
     await admit?.(post)
-    if (await store.putPost(id, utf8Encode(JSON.stringify(record)))) posts++
+    if (await store.putPost(record.id, utf8Encode(JSON.stringify(record)))) posts++
     return post
   }
 
@@ -118,39 +117,26 @@ export async function pullWiredove(store, origin, { since = 0, follows, admit } 
         post = parent.id === id && parent.author === post.author ? parent : undefined
       } else {
         const author = post.author
-        post = undefined
-        for (const signature of await lookup(id)) {
-          post = await accept(signature, new Map(), id, author)
-          if (post) break
-        }
+        requireThat(++lookups <= maxLookups, 'APDS lookup limit exceeded')
+        const { records } = await request(new URLSearchParams({ id }))
+        requireThat(Array.isArray(records) && records.length <= 1, 'Invalid exact record response')
+        post = records[0]?.id === id ? await accept(records[0], author) : undefined
       }
       if (!post) gaps.add(id)
     }
   }
 
-  for (let page = 0; page < maxPages; page++) {
-    const url = new URL('/gossip/poll', origin)
-    url.searchParams.set('since', String(since))
-    const { messages, nextSince } = await messagesFrom(url)
-    requireThat(Number.isSafeInteger(nextSince) && nextSince >= since, 'Invalid Wiredove poll cursor')
-    const contents = new Map()
-    const signatures = []
-    for (const value of messages) {
-      if (signedContentHash(value)) signatures.push(value)
-      else if (utf8Encode(value).length <= 65536) contents.set(await hashString(value), value)
+  for (let count = 0; count < maxPages; count++) {
+    const page = await readRecordSyncPage(request, cursor)
+    for (const record of page.records) {
+      const post = await accept(record)
+      if (post) {
+        gaps.delete(record.id)
+        await ancestors(post)
+      }
     }
-    for (const signature of signatures) {
-      const post = await accept(signature, contents)
-      await ancestors(post)
-    }
-    if (messages.length === 0 || nextSince === since) return { posts, nextSince, gaps: [...gaps] }
-    since = nextSince
+    cursor = page.cursor
+    if (!page.more) return { posts, nextSince: cursor, gaps: [...gaps] }
   }
-  throw new Error('Wiredove poll page limit exceeded')
-}
-
-async function findContent(candidates, hash) {
-  for (const value of candidates) {
-    if (utf8Encode(value).length <= 65536 && await hashString(value) === hash) return value
-  }
+  throw Error('APDS record sync page limit exceeded')
 }

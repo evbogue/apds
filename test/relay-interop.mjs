@@ -237,7 +237,7 @@ test('head discovery returns one latest signed record per author without history
 })
 
 
-test('fresh node replicates heads and previous chains from its peer', { timeout: 30000 }, async t => {
+test('fresh node replicates complete records and recovers a late predecessor on restart', { timeout: 30000 }, async t => {
   const sourceDir = await mkdtemp(join(tmpdir(), 'apds-replicate-source-'))
   const freshDir = await mkdtemp(join(tmpdir(), 'apds-replicate-fresh-'))
   t.after(() => rm(sourceDir, { recursive: true, force: true }))
@@ -253,18 +253,29 @@ test('fresh node replicates heads and previous chains from its peer', { timeout:
   const old = await signed(a, '---\nname: A\n---\nolder post', 1700000000000)
   const latest = await signed(a, `---\nname: A\nprevious: ${old.id}\n---\nlatest post`, 1700000000001)
   const other = await signed(b, '---\nname: B\n---\nother author', 1700000000002)
-  for (const item of [old, latest, other]) await publish(source, item.content, item.signature)
-  // Posts predate the fresh node: push-only peering would never deliver
-  // them, so this passes only if heads replication walks the chain.
+  const repository = await signed(b, '---\nanbot: 1\ntype: git-repo\nname: shared-sync-fixture\n---\n', 1700000000003)
+  const photo = await signed(a, '---\nname: A\n---\nPhoto ![image](/#' + 'a'.repeat(43) + ')', 1699999999999)
+  for (const item of [latest, other, repository, photo]) await publish(source, item.content, item.signature)
+  // The peer already has the head but not its older predecessor.
   const fresh = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: freshDir, APDS_PEER: source.ws, APDS_GIT_REPOS: '' })
   await waitFor(async () => {
     const { messages } = await (await fetch(fresh.http + '/gossip/poll?since=0')).json()
-    return [old, latest, other].every(item =>
+    return [latest, other, repository, photo].every(item =>
       messages.includes(item.signature) && messages.includes(item.content))
   }, 'fresh node did not replicate heads')
-  const { heads } = await (await fetch(fresh.http + '/gossip/heads')).json()
-  assert.deepEqual(new Set(heads.map(head => head.id)), new Set([latest.id, other.id]))
+  const inventory = await (await fetch(fresh.http + '/records/sync')).json()
+  assert.deepEqual(new Set(inventory.ids), new Set([latest.id, other.id, repository.id, photo.id]))
+  const exact = await (await fetch(fresh.http + '/records/sync?' + new URLSearchParams({ id: repository.id }))).json()
+  assert.deepEqual(exact.records, [repository])
   await fresh.stop()
+  await publish(source, old.content, old.signature)
+  const resumed = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: freshDir, APDS_PEER: source.ws, APDS_GIT_REPOS: '' })
+  await waitFor(async () => {
+    const response = await fetch(resumed.http + '/records/sync?id=' + encodeURIComponent(old.id))
+    const { records } = await response.json()
+    return records?.some(record => record.id === old.id && record.signature === old.signature && record.content === old.content)
+  }, 'previously missed older signed record was not recovered')
+  await resumed.stop()
   await source.stop()
 })
 

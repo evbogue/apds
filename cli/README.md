@@ -453,8 +453,8 @@ apds post --wiredove --data "$HOME/.anbot" --url https://wiredove.net --text 'He
 
 The Wiredove pull imports social messages and applies local following and
 moderation. It reports missing ancestor or content IDs in `gaps`. A pull
-starts from zero by default so it can revisit gaps and discover history
-after a follow change. Use `--since` with a previous numeric `nextSince`
+starts at the beginning by default so it can revisit gaps and discover history
+after a follow change. Use `--since` with a previous opaque `nextSince`
 to resume an incremental pull. On a relay submission failure, use the
 same `post --wiredove` command with `--id` and the saved record ID.
 
