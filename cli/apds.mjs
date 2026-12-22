@@ -29,7 +29,6 @@ import { describeMedia, mediaMime, requireMediaBudget, uploadMedia, uploadWiredo
 import { isPostMediaUpload, mediaStore } from './media-store.mjs'
 import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
 import { avatarStore } from './avatar-store.mjs'
-import { serveWiredoveImage } from './wiredove-image.mjs'
 import { readSignedGitRecord, updateParents } from './git-writers.mjs'
 import { peekRecordType, verifyGitRecord } from './git-records.mjs'
 import { wiredoveGossip } from './wiredove-http.mjs'
@@ -479,11 +478,6 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       }
       if (pathname.startsWith('/api/git/')) {
         await serveGitRead(root, verified, pathname, query, response)
-        return
-      }
-      if (pathname === '/wiredove/image') {
-        const params = new URLSearchParams(query)
-        await serveWiredoveImage(root, response, params.get('id'), params.get('hash'), wiredoveMediaOrigin)
         return
       }
       if (pathname === '/profiles') {

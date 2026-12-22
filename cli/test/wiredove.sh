@@ -52,7 +52,6 @@ import { publishPost, storePost } from './social-store.mjs'
 import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
 import { mediaStore } from './media-store.mjs'
 import { describeMedia } from './media.mjs'
-import { serveWiredoveImage } from './wiredove-image.mjs'
 import { renderMarkdown } from './markdown.mjs'
 
 const wiredove = process.env.WIREDOVE_CHECKOUT
@@ -107,20 +106,7 @@ const remoteImage = await protocol.compose(remoteKey, `![Imported photo](/#${ite
 await storePost(root, remoteImage)
 const sources = join(root, 'wiredove-sources')
 await mkdir(sources, { recursive: true })
-await writeFile(join(sources, recordPath(remoteImage.id)), 'http://127.0.0.1:1')
-const imageServer = createServer((request, response) => {
-  const params = new URL(request.url, 'http://localhost').searchParams
-  return serveWiredoveImage(root, response, params.get('id'), params.get('hash'), baseURL)
-})
-await new Promise(resolve => imageServer.listen(0, '127.0.0.1', resolve))
-try {
-  const imageURL = new URL('http://127.0.0.1:' + imageServer.address().port)
-  imageURL.search = new URLSearchParams({ id: remoteImage.id, hash: item.id })
-  assert.equal((await fetch(imageURL)).status, 200)
-  assert.deepEqual(await (await fetch(imageURL)).arrayBuffer(), await png.arrayBuffer())
-  imageURL.searchParams.set('hash', manifest.chunks[0])
-  assert.equal((await fetch(imageURL)).status, 404)
-} finally { await new Promise(resolve => imageServer.close(resolve)) }
+assert.equal((await fetch(baseURL + '/wiredove/image?id=' + mediaRecord.id + '&hash=' + item.id)).status, 404)
 
 const page = await relay.poll(0)
 assert.equal(typeof page.nextSince, 'number')
