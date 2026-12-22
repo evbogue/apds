@@ -504,8 +504,8 @@ grep -F "poll /records/sync?cursor=$encodedShimCursor2" "$scratch/shim.passthrou
 stop_shim
 
 # (5f) A backdated arrival after the cursor advances: a root post signed
-# an hour ago is invisible to the resumed poll, but head discovery lists
-# it as a tip and direct retrieval fetches it.
+# an hour ago is still discovered by the resumed inventory because its
+# order reflects when APDS committed it, not when the author signed.
 lateId=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node --input-type=module - "$top" "$scratch/a" <<'JS'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
