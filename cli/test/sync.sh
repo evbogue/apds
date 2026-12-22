@@ -336,16 +336,25 @@ p3file=$(apds_record_file "$p3")
 curl -fsSG --data-urlencode 'id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' "http://127.0.0.1:$portA/records/sync" | grep -F '"records":[]' >/dev/null
 test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portA/records/sync?id=not-a-hash")" = 400
 
-# (4d) A gap the poll cannot repair is repaired by direct retrieval: the
-# shim drops p2 from the poll, so only /records/sync?id=<id> can bring it back.
+# (4d) An incomplete exact batch must fail closed: do not write its cursor
+# or store a partial result. An intact peer can still repair the missing
+# ancestor by ID while resuming from the last accepted inventory cursor.
 rm "$scratch/apds-b/$p2file"
-start_shim drop-post --drop-id "$p2"
-repairOut=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$shimPort")
+cp "$scratch/b/poll-cursors.json" "$scratch/poll-cursors.before"
+start_shim omit-batch --drop-id "$p2"
+if ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$shimPort" 2>"$scratch/incomplete-batch.err"; then
+  echo 'Sync accepted an incomplete APDS batch' >&2
+  exit 1
+fi
+grep -F 'Incomplete APDS record sync batch' "$scratch/incomplete-batch.err" >/dev/null
+grep -F "omitted advertised record $p2" "$scratch/shim.omit-batch.log" >/dev/null
+cmp "$scratch/b/poll-cursors.json" "$scratch/poll-cursors.before"
+test ! -e "$scratch/apds-b/$p2file"
+stop_shim
+repairOut=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA")
 printf '%s' "$repairOut" | grep -F '"posts":1' >/dev/null
 printf '%s' "$repairOut" | grep -F '"gaps":[]' >/dev/null
 test -s "$scratch/apds-b/$p2file"
-grep -F "dropped post $p2" "$scratch/shim.drop-post.log" >/dev/null
-stop_shim
 
 # (4e) A gap the peer cannot serve stays flagged and retryable, and the
 # pull still succeeds without moving the selection.

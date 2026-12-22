@@ -3,7 +3,8 @@
 // Usage: node test/sync-shim.mjs --upstream BASE --port PORT --mode MODE [--delay-ms MS] [--log-poll]
 // Modes: tamper-record (rewrites a git-update commit without re-signing),
 // tamper-block (flips a byte in every block response), tamper-post
-// (rewrites a post's text without re-signing), drop-post (removes one
+// (rewrites a post's text without re-signing), omit-batch (omits an
+// advertised record from exact batches), drop-post (removes one
 // record, --drop-id ID, from poll responses while still serving it by ID,
 // so a test can prove gap repair used direct retrieval and not the poll),
 // tamper-heads (rewrites the first advertised head's author,
@@ -25,11 +26,11 @@ const get = name => {
 const upstream = get('--upstream').replace(/\/+$/, '')
 const port = Number(get('--port'))
 const mode = get('--mode')
-if (!['tamper-record', 'tamper-block', 'tamper-post', 'drop-post', 'tamper-heads', 'delay', 'passthrough'].includes(mode)) throw new Error('Unknown mode')
+if (!['tamper-record', 'tamper-block', 'tamper-post', 'omit-batch', 'drop-post', 'tamper-heads', 'delay', 'passthrough'].includes(mode)) throw new Error('Unknown mode')
 const logPoll = args.includes('--log-poll')
 const dropArg = args.indexOf('--drop-id')
 const dropId = dropArg === -1 ? null : args[dropArg + 1]
-if (mode === 'drop-post' && !dropId) throw new Error('drop-post requires --drop-id')
+if (['drop-post', 'omit-batch'].includes(mode) && !dropId) throw new Error('Omission mode requires --drop-id')
 const replaceArg = args.indexOf('--replace-author')
 const replaceAuthor = replaceArg === -1 ? null : args[replaceArg + 1]
 if (mode === 'tamper-heads' && !replaceAuthor) throw new Error('tamper-heads requires --replace-author')
@@ -76,6 +77,15 @@ const server = createServer(async (request, response) => {
         target.content += '\nTampered post text'
         bytes = new TextEncoder().encode(JSON.stringify(body))
         console.error(`tampered post ${target.id}`)
+      }
+    }
+    if (upstreamResponse.ok && exact && mode === 'omit-batch') {
+      const body = JSON.parse(new TextDecoder().decode(bytes))
+      const before = body.records.length
+      body.records = body.records.filter(record => record.id !== dropId)
+      if (body.records.length !== before) {
+        bytes = new TextEncoder().encode(JSON.stringify(body))
+        console.error(`omitted advertised record ${dropId}`)
       }
     }
     if (upstreamResponse.ok && sync.pathname === '/records/sync' && !exact && mode === 'drop-post') {
