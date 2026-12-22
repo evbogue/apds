@@ -14,10 +14,13 @@ if grep -nE 'node:|__dirname|__filename|require\(' social.mjs ||
 if grep -E '^\s*import[[:space:]\(]' social.mjs | grep -vE "from './(core|media|profile|wiredove-content)\.mjs'$"; then fail=1; fi
 if grep -nE "from '[^']+'$" media.mjs | grep -vE "from './(core|upload-grants)\.mjs'$"; then fail=1; fi
 if grep -nE "from '[^']+'$" profile.mjs | grep -vE "from './(core|upload-grants|wiredove-content)\.mjs'$"; then fail=1; fi
-# sync.mjs may import only the platform-free core, social, git-record, and chain modules.
+# sync.mjs can also use the shared platform-free inventory reader.
 if grep -nE "from '[^']+'$" sync.mjs | grep -v "from './core\.mjs'$" |
   grep -v "from './social\.mjs'$" | grep -v "from './git-records\.mjs'$" |
-  grep -vE "from './(chain|git-writers|git-bundles)\.mjs'$"; then fail=1; fi
+  grep -vE "from './(chain|git-writers|git-bundles)\.mjs'$" |
+  grep -v "from '../lib/record-sync\.js'$"; then fail=1; fi
+if grep -nE "^\s*import|node:|__dirname|__filename|require\(" ../lib/record-sync.js ||
+  grep -nwE 'Buffer|process|require' ../lib/record-sync.js; then fail=1; fi
 if grep -nE "from '[^']+'$" git-records.mjs | grep -vE "from './(core|git-bundles|wiredove-content)\.mjs'$"; then fail=1; fi
 if grep -nE "from '[^']+'$" upload-grants.mjs | grep -vE "from './(core|wiredove-content)\.mjs'$"; then fail=1; fi
 if [ "$fail" -ne 0 ]; then
