@@ -210,9 +210,14 @@ two repo hashes, including a missing bundle manifest and an offline restart.
 
 ### Node application storage
 
-- `GET /records` lists complete verified public records in stable inventory order.
-  Pass the returned `cursor` as `after` to continue. `GET /records/<encoded-id>`
-  retrieves one verified record.
+- `GET /records/sync` lists IDs of complete public records (posts, image
+  references, and Git records). Pass the opaque `cursor` back as `cursor`
+  to continue; if `reset` is true, replay and deduplicate by ID. Request
+  exact envelopes with repeated `id` parameters (up to eight). Readers must
+  verify signatures and content hashes before admission. A Git repository
+  can optionally restrict discovery via `repo=<repo-hash>` without changing
+  the envelope or AndFS block protocol. The old numeric inventory and
+  poll routes are retired.
 - `POST /records` accepts a complete signed record over loopback and returns
   its ID after durable storage. Peer gossip retains its existing wire format.
 - `PUT /andfs/blocks/<hash>` writes content-addressed AndFS bytes over loopback.

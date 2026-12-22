@@ -51,7 +51,7 @@ test('offline publication resumes on ordinary gossip through a cold backlog and 
     '--branch', 'main', '--data', join(dir, 'state')], { env: { ...process.env, ANBOT_APDS_ORIGIN: writer.origin } })
   const { repoId, updateId, commit } = JSON.parse(stdout)
   const repo = Buffer.from(repoId, 'base64').toString('base64url')
-  const signed = await (await fetch(writer.origin + '/records/' + encodeURIComponent(updateId))).json()
+  const signed = (await (await fetch(writer.origin + '/records/sync?id=' + encodeURIComponent(updateId))).json()).records[0]
   const update = await yaml.parse(signed.content)
   const sourceBlock = hash => join(dir, 'writer', 'andfs-blocks', hash)
   const targetBlock = hash => join(dir, 'reader', 'andfs-blocks', hash)

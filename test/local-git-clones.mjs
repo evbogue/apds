@@ -60,7 +60,7 @@ test('a single relay serves both repository hashes using only complete local Git
   // Legacy seeds signed the branch only in their updates.
   const owner = await loadIdentity(scratch, true)
   const seed = await createGitRecord(owner, { anbot: 1, type: 'git-repo', name: 'legacy' })
-  const info = await yaml.parse((await (await fetch(source.origin + '/records/' + encodeURIComponent(second.updateId))).json()).content)
+  const info = await yaml.parse(((await (await fetch(source.origin + '/records/sync?id=' + encodeURIComponent(second.updateId))).json()).records[0]).content)
   const tip = await createGitRecord(owner, { anbot: 1, type: 'git-update',
     repo: { format: 'anproto', id: seed.id }, ref: 'refs/heads/main',
     objectFormat: 'sha1', commit: second.commit, bundle: info.bundle })
@@ -79,9 +79,10 @@ test('a single relay serves both repository hashes using only complete local Git
   assert.equal(await status(first, 'git-receive-pack'), 404)
   assert.equal(await status({ hash: 'A'.repeat(43) }), 404)
   async function copyRecord(id) {
-    const response = await fetch(source.origin + '/records/' + encodeURIComponent(id))
+    const response = await fetch(source.origin + '/records/sync?id=' + encodeURIComponent(id))
     assert.equal(response.status, 200)
-    const record = await response.json()
+    const record = (await response.json()).records[0]
+    assert.equal(record?.id, id)
     const saved = await fetch(reader.origin + '/records', { method: 'POST', body: JSON.stringify(record) })
     assert.ok(saved.ok, await saved.text())
     return record
@@ -105,7 +106,7 @@ test('a single relay serves both repository hashes using only complete local Git
   await copyRecord(second.repoId)
   const initial = await yaml.parse((await copyRecord(first.updateId)).content)
   await copyRecord(second.updateId)
-  const later = await yaml.parse((await (await fetch(source.origin + '/records/' + encodeURIComponent(third.updateId))).json()).content)
+  const later = await yaml.parse(((await (await fetch(source.origin + '/records/sync?id=' + encodeURIComponent(third.updateId))).json()).records[0]).content)
   // Keep the new manifest out of local APDS until after the writer stops.
   // All block transfers here are explicit and no upstream is configured.
   const withheld = await readFile(join(source.dir, 'andfs-blocks', later.bundle.id))

@@ -235,29 +235,6 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
         }
         return jsonResponse({ heads: [...heads.values()] })
       }
-      if (url.pathname === '/gossip/poll' && r.method === 'GET') {
-        const since = parseInt(url.searchParams.get('since') || '0', 10)
-        const limit = parseInt(url.searchParams.get('limit') || '200', 10)
-        await apds.ensureOpenLog()
-        const q = await apds.query()
-        const messages = []
-        let nextSince = since
-        if (q && q.length) {
-          for (const msg of q) {
-            const ts = parseInt(msg.ts || '0', 10)
-            if (!ts || ts <= since) { continue }
-            messages.push(msg.sig)
-            if (msg.text) { messages.push(msg.text) }
-            if (ts > nextSince) { nextSince = ts }
-            if (messages.length >= limit) { break }
-          }
-        }
-        if (messages.length) {
-          const preview = messages[0]
-          console.log(`[gossip] poll ${messages.length} ${String(preview).slice(0, 80)}`)
-        }
-        return jsonResponse({ messages, nextSince })
-      }
       return jsonResponse({ error: 'not_found' }, 404)
     } catch (err) {
       console.error('[gossip] error', err)

@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
+import { readRecordSyncPage } from '../lib/record-sync.js'
 import { an } from '../lib/an.js'
 import { encode, decode } from '../lib/base64.js'
 import nacl from '../lib/nacl-fast-es.js'
@@ -67,10 +68,10 @@ async function publish(relay, ...messages) {
 
 async function verify(relay, { body, hash, signature }) {
   await waitFor(async () => {
-    const response = await fetch(relay.http + '/gossip/poll?since=0')
+    const response = await fetch(relay.http + '/records/sync?id=' + encodeURIComponent(await an.hash(signature)))
     assert.equal(response.status, 200)
-    const { messages, nextSince } = await response.json()
-    return nextSince > 0 && messages.includes(signature) && messages.includes(body)
+    const { records } = await response.json()
+    return records.some(record => record.signature === signature && record.content === body)
   }, `record did not reach ${relay.http}`)
   const blob = await fetch(relay.http + '/blobs/' + encodeURIComponent(hash))
   assert.equal(blob.status, 200)
@@ -191,18 +192,30 @@ test('record inventory resumes after restart and includes late records', { timeo
     assert.equal(response.status, 201)
     assert.deepEqual(await response.json(), { id: item.id, saved: true })
   }
-  const first = await (await fetch(server.http + '/records')).json()
-  assert.deepEqual(first, { records: records.slice(0, 100), cursor: '100', more: true })
+  const read = cursor => readRecordSyncPage(async params => (await (await fetch(server.http + '/records/sync?' + params)).json()), cursor)
+  const first = await read()
+  assert.deepEqual(first.records, records.slice(0, 100))
+  assert.equal(first.more, true)
   await publish(server, late.signature)
-  const second = await (await fetch(server.http + '/records?after=' + first.cursor)).json()
-  assert.deepEqual(second, { records: records.slice(100), cursor: '101', more: false })
+  const second = await read(first.cursor)
+  assert.deepEqual(second.records, records.slice(100))
+  assert.equal(second.more, false)
   await server.stop()
   server = await launch(t, 'node', env)
   await publish(server, late.content)
-  const resumed = await (await fetch(server.http + '/records?after=' + second.cursor)).json()
-  assert.deepEqual(resumed, { records: [late], cursor: '102', more: false })
-  const lookup = await fetch(server.http + '/records/' + encodeURIComponent(late.id))
-  assert.deepEqual(await lookup.json(), late)
+  // The opaque cursor may reset across restart; replay safely and reach the late body.
+  let resumed = await read(second.cursor)
+  const replay = [...resumed.records]
+  while (resumed.more) {
+    resumed = await read(resumed.cursor)
+    replay.push(...resumed.records)
+  }
+  assert.ok(replay.some(record => record.id === late.id))
+  const lookup = await fetch(server.http + '/records/sync?id=' + encodeURIComponent(late.id))
+  assert.deepEqual((await lookup.json()).records, [late])
+  assert.equal((await fetch(server.http + '/records')).status, 405)
+  assert.equal((await fetch(server.http + '/records/' + encodeURIComponent(late.id))).status, 404)
+  assert.equal((await fetch(server.http + '/gossip/poll?since=0')).status, 404)
   const duplicate = await fetch(server.http + '/records', { method: 'POST', body: JSON.stringify(late) })
   assert.equal(duplicate.status, 200)
   const denied = await fetch(server.http + '/records', {
@@ -259,9 +272,11 @@ test('fresh node replicates complete records and recovers a late predecessor on 
   // The peer already has the head but not its older predecessor.
   const fresh = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: freshDir, APDS_PEER: source.ws, APDS_GIT_REPOS: '' })
   await waitFor(async () => {
-    const { messages } = await (await fetch(fresh.http + '/gossip/poll?since=0')).json()
+    const params = new URLSearchParams()
+    for (const item of [latest, other, repository, photo]) params.append('id', item.id)
+    const { records } = await (await fetch(fresh.http + '/records/sync?' + params)).json()
     return [latest, other, repository, photo].every(item =>
-      messages.includes(item.signature) && messages.includes(item.content))
+      records.some(record => record.signature === item.signature && record.content === item.content))
   }, 'fresh node did not replicate heads')
   const inventory = await (await fetch(fresh.http + '/records/sync')).json()
   assert.deepEqual(new Set(inventory.ids), new Set([latest.id, other.id, repository.id, photo.id]))

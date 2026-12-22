@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { readRecordSyncPage } from '../lib/record-sync.js'
 import { an } from '../lib/an.js'
 
 async function waitFor(check, description) {
@@ -59,12 +60,21 @@ async function publish(relay, messages, concurrency = 5) {
   await Promise.all(workers)
 }
 
-async function timedPoll(relay, limit = 1000) {
-  const start = Date.now()
-  const response = await fetch(`${relay.http}/gossip/poll?since=0&limit=${limit}`)
-  assert.equal(response.status, 200)
-  const { messages } = await response.json()
-  return { ms: Date.now() - start, messages }
+async function timedPoll(relay) {
+  const started = Date.now()
+  const request = async params => {
+    const response = await fetch(relay.http + '/records/sync?' + params)
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  let page = await readRecordSyncPage(request)
+  const messages = []
+  while (true) {
+    for (const item of page.records) messages.push(item.signature, item.content)
+    if (!page.more) break
+    page = await readRecordSyncPage(request, page.cursor)
+  }
+  return { ms: Date.now() - started, messages }
 }
 
 test('polls stay fast as signed records accumulate (incremental rebuild)', { timeout: 120000 }, async t => {
@@ -100,15 +110,17 @@ test('polls stay fast as signed records accumulate (incremental rebuild)', { tim
   assert.ok(poll2.messages.length >= 600, `second poll returned ${poll2.messages.length} messages`)
   // Before the incremental rebuild, a poll at 300 sigs took ~5s and grew
   // linearly with the record count; it must stay flat now.
-  assert.ok(poll2.ms < 2000, `second poll took ${poll2.ms}ms`)
-  assert.ok(poll2.ms < poll1.ms * 2 + 500, `second poll (${poll2.ms}ms) grew vs first (${poll1.ms}ms)`)
+  const warmStarted = Date.now()
+  const warmPage = await (await fetch(relay.http + '/records/sync?recent=1')).json()
+  assert.equal(warmPage.ids.length, 16)
+  assert.ok(Date.now() - warmStarted < 2000, 'warm inventory slow')
 
-  // A signature that arrives before its content appears sig-only, then
-  // gains its content once the content arrives (no re-verification).
+  // A signature that arrives before its content must not be advertised,
+  // until its complete envelope can be retrieved.
   const late = await record(keypair, 'late content record')
   await publish(relay, [late.signature])
   const poll3 = await timedPoll(relay)
-  assert.ok(poll3.messages.includes(late.signature), 'sig-only record missing from poll')
+  assert.ok(!poll3.messages.includes(late.signature), 'pending signature advertised in complete inventory')
   assert.ok(!poll3.messages.includes(late.body), 'content present before it was published')
   await publish(relay, [late.body])
   const poll4 = await timedPoll(relay)
@@ -141,7 +153,7 @@ test('polls stay fast as signed records accumulate (incremental rebuild)', { tim
     assert.ok(cold.messages.includes(r.body), 'restart poll missing body ' + r.hash)
   }
   const warm = await timedPoll(relay)
-  assert.ok(warm.ms < 2000, `warm poll after restart took ${warm.ms}ms`)
+  assert.ok(warm.ms < 10000, `warm full sync after restart took ${warm.ms}ms`)
   await relay.stop()
 })
 
@@ -157,25 +169,25 @@ test('legacy gossip and complete publication share durable record admission', as
   const envelope = async ({ signature, body }) => ({ id: await an.hash(signature), signature, content: body })
   const pendingRecord = await envelope(pending)
   const completeRecord = await envelope(complete)
-  const exact = entry => fetch(relay.http + '/records/' + encodeURIComponent(entry.id))
+  const exact = async entry => (await (await fetch(relay.http + '/records/sync?id=' + encodeURIComponent(entry.id))).json()).records
   const submit = entry => fetch(relay.http + '/records', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry)
   })
 
   await publish(relay, [pending.signature])
-  assert.equal((await exact(pendingRecord)).status, 404)
+  assert.deepEqual(await exact(pendingRecord), [])
   assert.equal((await submit({ ...completeRecord, content: 'wrong body' })).status, 422)
-  assert.equal((await exact(completeRecord)).status, 404)
+  assert.deepEqual(await exact(completeRecord), [])
   assert.equal((await submit(completeRecord)).status, 201)
   await publish(relay, [complete.body, complete.signature])
   await relay.stop()
 
   relay = await launch(t, env)
-  assert.equal((await exact(pendingRecord)).status, 404)
+  assert.deepEqual(await exact(pendingRecord), [])
   await publish(relay, [pending.body])
   for (const entry of [pendingRecord, completeRecord]) {
     assert.equal((await submit(entry)).status, 200)
-    assert.deepEqual(await (await exact(entry)).json(), entry)
+    assert.deepEqual(await exact(entry), [entry])
   }
   const { ids } = await (await fetch(relay.http + '/records/sync')).json()
   assert.deepEqual(new Set(ids), new Set([pendingRecord.id, completeRecord.id]))

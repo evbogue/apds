@@ -25,7 +25,7 @@ wait_http() {
 }
 env -u APDS_PEER APDS_GIT_REPOS= APDS_DATA_DIR="$scratch/source-apds" APDS_PORT="$source_port" node "$apds/serve-node.mjs" > "$scratch/source.log" &
 source_pid=$!
-wait_http "$source_origin/gossip/poll"
+wait_http "$source_origin/records/sync?recent=1"
 git init -q -b main "$scratch/checkout"
 printf 'initial\n' > "$scratch/checkout/file.txt"
 git -C "$scratch/checkout" add file.txt
@@ -38,7 +38,7 @@ publish > "$scratch/initial.json"
 repo=$(node -p 'Buffer.from(require(process.argv[1]).repoId, "base64").toString("base64url")' "$scratch/initial.json")
 env APDS_GIT_REPOS= APDS_PEER="ws://127.0.0.1:$source_port" APDS_DATA_DIR="$scratch/peer-apds" APDS_PORT="$peer_port" node "$apds/serve-node.mjs" > "$scratch/peer.log" &
 peer_pid=$!
-wait_http "$peer_origin/gossip/poll"
+wait_http "$peer_origin/records/sync?recent=1"
 for attempt in $(seq 1 40); do
   if grep -q '^CONNECTED!' "$scratch/peer.log"; then break; fi
   sleep 0.25
@@ -53,7 +53,7 @@ start_third() {
   APDS_SERVE_GIT_CLONES=1 APDS_GIT_REPOS="$repo" APDS_PEER="$1" APDS_DATA_DIR="$scratch/third" APDS_PORT="$third_port" \
     node "$apds/serve-node.mjs" > "$scratch/third.log" &
   third_pid=$!
-  wait_http "$third_origin/gossip/poll"
+  wait_http "$third_origin/records/sync?recent=1"
 }
 start_third "ws://127.0.0.1:$link_port"
 for attempt in $(seq 1 40); do
@@ -97,7 +97,7 @@ import { pathToFileURL } from 'node:url'
 const { yaml } = await import(pathToFileURL(process.argv[4] + '/lib/yaml.js'))
 const [dir, origin] = process.argv.slice(2)
 const {updateId} = JSON.parse(fs.readFileSync(dir + '/update.json'))
-const record = await (await fetch(origin + '/records/' + encodeURIComponent(updateId))).json()
+const record = (await (await fetch(origin + '/records/sync?id=' + encodeURIComponent(updateId))).json()).records[0]
 const update = await yaml.parse(record.content)
 const manifest = await (await fetch(origin + '/andfs/blocks/' + update.bundle.id)).json()
 if (manifest.chunks.length < 2) throw Error('Expected a multi-chunk bundle')
