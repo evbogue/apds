@@ -143,22 +143,11 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
       return
     }
-    const hash = await apds.hash(msg)
-    const known = await apds.get(hash) !== undefined
-    const storedHash = known ? hash : await apds.make(msg)
-    logger(`[gossip] recv blob ${storedHash} ${String(msg).slice(0, 80)}`)
-    gossipQueue.resolve(storedHash)
-    const added = await apds.add(msg)
-    if (!known || added) broadcast(msg, sender)
-    const inspected = await apds.inspectRecord(msg)
-    const opened = inspected?.opened
-    if (opened) {
-      const content = await apds.get(opened.substring(13))
-      if (!content) {
-        console.log('no content')
-        requestFromPeer(send, opened.substring(13))
-      }
-    }
+    const { id, written, added, contentHash, missingBody } = await apds.ingest(msg)
+    logger(`[gossip] recv blob ${id} ${String(msg).slice(0, 80)}`)
+    gossipQueue.resolve(id)
+    if (written || added) broadcast(msg, sender)
+    if (missingBody) requestFromPeer(send, contentHash)
     const yaml = await apds.parseYaml(msg)
     if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type) && yaml.repo?.format === 'anproto' &&
         isHash(yaml.repo.id) && !await apds.get(yaml.repo.id)) {
@@ -324,22 +313,19 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       return new Response('Internal server error', { status: 500 })
     }
   }
-  async function publishRecord({ signature, content }) {
-    const hash = await apds.hash(content)
-    const newContent = await apds.get(hash) === undefined
-    if (newContent) await apds.make(content)
-    gossipQueue.resolve(hash)
-    const added = await apds.add(signature)
-    gossipQueue.resolve(await apds.hash(signature))
-    if (newContent) broadcast(content)
-    if (added) broadcast(signature)
+  async function publishRecord(record) {
+    const { id, written, added, contentHash, contentWritten } = await apds.commitRecord(record)
+    gossipQueue.resolve(contentHash)
+    gossipQueue.resolve(id)
+    if (contentWritten) broadcast(record.content)
+    if (written || added) broadcast(record.signature)
   }
   // Catch-up replication: ask a known peer for its per-author heads, then
   // walk each head's `previous` chain back to a post already held with its
   // content. Peering alone is push-only, so without this a fresh node never
   // sees posts that predate its connection. Every fetched byte is verified
   // before ingest: signatures must open and hash to the requested record id
-  // (apds.add re-verifies), content must hash to the requested digest.
+  // and content must hash to the requested digest.
   let replicating = false
   async function replicateFrom(origin, { maxFetches = 20000, concurrency = 8 } = {}) {
     if (replicating) return { heads: 0, fetched: 0, skipped: true }

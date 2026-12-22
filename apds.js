@@ -230,13 +230,11 @@ apds.clear = async () => {
 apds.hash = async (data) => { return await an.hash(data) }
 
 apds.sign = async (data) => {
-  const hash = await apds.make(data)
-  const sig = await an.sign(hash, await apds.keypair())
-  await apds.add(sig)
-  const protocolMsg = await apds.make(sig)
-
-  db.put('previous', protocolMsg)
-  return protocolMsg
+  const hash = await apds.hash(data)
+  const signature = await an.sign(hash, await apds.keypair())
+  const { id } = await apds.commitRecord({ signature, content: data })
+  await db.put('previous', id)
+  return id
 }
 
 apds.open = async (msg) => {
@@ -323,20 +321,27 @@ apds.compose = async (content, metadata = {}) => {
   return apds.sign(Object.keys(fields).length ? await apds.createYaml(fields, content) : content)
 }
 
-const storeContent = async (data) => {
-  const hash = await apds.hash(data)
-  await db.put(hash, data)
-  revision++
+const storeContent = async (data, hash) => {
+  const stored = await db.get(hash)
+  const written = stored !== data
+  if (written) {
+    await db.put(hash, data)
+    revision++
+  }
   const waiting = pendingBodies.get(hash)
   if (waiting) {
     for (const entry of waiting) entry.text = data
     pendingBodies.delete(hash)
     newMessages = true
   }
-  return hash
+  return written
 }
 
-apds.make = data => serialize(() => storeContent(data))
+apds.make = data => serialize(async () => {
+  const hash = await apds.hash(data)
+  await storeContent(data, hash)
+  return hash
+})
 
 apds.get = async (hash) => {
   const blob = await db.get(hash)
@@ -360,37 +365,52 @@ apds.rm = async (key) => {
   await db.rm(key)
 }
 
-apds.add = msg => serialize(async () => {
-  const inspected = await apds.inspectRecord(msg)
-  if (inspected) {
-    const { opened } = inspected
-    const hash = await storeContent(msg)
-    const contentHash = opened.substring(13)
-    let text = await apds.get(contentHash)
-    if (text !== undefined && await apds.hash(text) !== contentHash) {
-      await db.rm(contentHash)
-      text = undefined
+// The relay can receive a complete envelope or the two pieces independently.
+async function commitRecord(signature, inspected, content) {
+  const { id, opened } = inspected
+  const contentHash = opened.slice(13)
+  let contentWritten = false
+  if (content !== undefined) {
+    if (typeof content !== 'string' || await apds.hash(content) !== contentHash) {
+      throw Error('Invalid APDS record body')
     }
-    if (!hashLog.includes(hash)) {
-      hashLog.push(hash)
-      revision++
-      const obj = {
-        hash,
-        sig: msg
-      }
-      obj.author = obj.sig.substring(0, 44)
-      obj.opened = opened
-      obj.text = text
-      obj.ts = obj.opened.substring(0, 13)
-      openedLog.push(obj)
-      verified.set(hash, obj)
-      rememberPending(obj)
-      newMessages = true
-      if (db.flushOnAdd) await db.put('hashlog', JSON.stringify(hashLog))
-      sort = true
-      return true
-    }
+    contentWritten = await storeContent(content, contentHash)
+  } else {
+    content = await apds.getPublic(contentHash)
   }
+  const written = await storeContent(signature, id)
+  const added = !verified.has(id) && !hashLog.includes(id)
+  if (added) {
+    if (db.flushOnAdd) await db.put('hashlog', JSON.stringify([...hashLog, id]))
+    hashLog.push(id)
+    const entry = { hash: id, sig: signature, opened, text: content,
+      author: signature.slice(0, 44), ts: opened.slice(0, 13) }
+    openedLog.push(entry)
+    verified.set(id, entry)
+    rememberPending(entry)
+    revision++
+    newMessages = true
+    sort = true
+  }
+  return { id, written, added, contentHash, contentWritten, missingBody: content === undefined }
+}
+
+apds.commitRecord = ({ id, signature, content }) => serialize(async () => {
+  const inspected = await apds.inspectRecord(signature, id)
+  if (!inspected || typeof content !== 'string') throw Error('Invalid APDS record')
+  return commitRecord(signature, inspected, content)
+})
+
+apds.ingest = data => serialize(async () => {
+  const inspected = await apds.inspectRecord(data)
+  if (inspected) return commitRecord(data, inspected)
+  const id = await apds.hash(data)
+  return { id, written: await storeContent(data, id) }
+})
+
+apds.add = signature => serialize(async () => {
+  const inspected = await apds.inspectRecord(signature)
+  if (inspected && (await commitRecord(signature, inspected)).added) return true
 })
 
 apds.purgeAuthor = author => serialize(async () => {

@@ -122,6 +122,18 @@ Notes:
 - The server writes `subscriptions.json` and `vapid.json` locally.
 - Set `VAPID_SUBJECT` (e.g. `mailto:you@example.com` or `https://your.site`) if you don’t want the default.
 
+### Relay record and blob storage
+
+The relay uses one signed-record commit path for social posts, Git records,
+and envelopes received over legacy gossip. Complete submissions check that
+the body matches the signed digest before storing it. Gossip may deliver the
+signature and body separately. The exact-record inventory serves them once
+both are present.
+
+The Node relay uses one AndFS block store and fetch queue for Git bundle
+manifests and chunks, image manifests and chunks, and other AndFS attachments.
+Legacy APDS blobs remain readable at their original hashes.
+
 ### Git peer requests
 
 The Node relay exposes a read-only WebSocket at `/andfs/peer` for ANBot Git

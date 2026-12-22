@@ -145,6 +145,43 @@ test('polls stay fast as signed records accumulate (incremental rebuild)', { tim
   await relay.stop()
 })
 
+test('legacy gossip and complete publication share durable record admission', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-record-commit-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const env = { ...process.env, APDS_DATA_DIR: directory, APDS_HOST: '127.0.0.1',
+    APDS_PORT: '0', APDS_PEER: '', APDS_GIT_REPOS: '' }
+  let relay = await launch(t, env)
+  const keypair = await an.gen()
+  const pending = await record(keypair, 'body persisted after restart')
+  const complete = await record(keypair, 'body persisted with envelope')
+  const envelope = async ({ signature, body }) => ({ id: await an.hash(signature), signature, content: body })
+  const pendingRecord = await envelope(pending)
+  const completeRecord = await envelope(complete)
+  const exact = entry => fetch(relay.http + '/records/' + encodeURIComponent(entry.id))
+  const submit = entry => fetch(relay.http + '/records', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(entry)
+  })
+
+  await publish(relay, [pending.signature])
+  assert.equal((await exact(pendingRecord)).status, 404)
+  assert.equal((await submit({ ...completeRecord, content: 'wrong body' })).status, 422)
+  assert.equal((await exact(completeRecord)).status, 404)
+  assert.equal((await submit(completeRecord)).status, 201)
+  await publish(relay, [complete.body, complete.signature])
+  await relay.stop()
+
+  relay = await launch(t, env)
+  assert.equal((await exact(pendingRecord)).status, 404)
+  await publish(relay, [pending.body])
+  for (const entry of [pendingRecord, completeRecord]) {
+    assert.equal((await submit(entry)).status, 200)
+    assert.deepEqual(await (await exact(entry)).json(), entry)
+  }
+  const { ids } = await (await fetch(relay.http + '/records/sync')).json()
+  assert.deepEqual(new Set(ids), new Set([pendingRecord.id, completeRecord.id]))
+  assert.equal(ids.length, 2)
+})
+
 test('AndFS blocks are served at /blobs/<43-char> as well as /andfs/blocks/', { timeout: 60000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'apds-blobs-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
