@@ -65,9 +65,34 @@ async function fetchChecked(url) {
 }
 
 async function fetchRecordSync(base, params) {
-  const text = await (await fetchChecked(`${base}/records/sync?${params}`)).text()
-  requireThat(text.length <= maxPollBytes, 'APDS sync response too large')
-  return parseJson(text)
+  const response = await fetchChecked(`${base}/records/sync?${params}`)
+  const ids = params.getAll('id')
+  // A single 2 MiB envelope can grow up to sixfold under JSON escaping.
+  // For larger batches, cap memory and retry as separate smaller reads.
+  const limit = ids.length === 1 ? 16 * 1024 * 1024 : maxPollBytes
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let size = 0
+  let text = ''
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      size += value.length
+      if (size > limit) break
+      text += decoder.decode(value, { stream: true })
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+  if (size <= limit) return parseJson(text + decoder.decode())
+  requireThat(ids.length > 1, 'APDS sync response too large')
+  const mid = Math.ceil(ids.length / 2)
+  const left = await fetchRecordSync(base, new URLSearchParams(ids.slice(0, mid).map(id => ['id', id])))
+  const right = await fetchRecordSync(base, new URLSearchParams(ids.slice(mid).map(id => ['id', id])))
+  requireThat(Array.isArray(left.records) && Array.isArray(right.records), 'Invalid exact record response')
+  return { records: [...left.records, ...right.records] }
 }
 
 function parsePoll(text) {

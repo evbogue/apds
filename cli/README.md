@@ -155,7 +155,7 @@ serves. Posts are per-author hash-chained — each post names the author's
 previous post — so a gap in the held history is detectable instead of
 silent. On every pull the client also fetches the peer's public tip
 inventory (`GET /gossip/heads`) and fetches unknown tips and missing
-ancestors directly by ID (`GET /posts/<record-id>`), verifying each one
+ancestors directly by ID (`GET /records/sync?id=<record-id>`), verifying each one
 before storing it. Gaps the peer cannot serve stay listed as
 `{author, id, reason}` in the pull result and `sync-status.json` and are
 retried on later pulls. Each peer's last usable poll cursor is persisted

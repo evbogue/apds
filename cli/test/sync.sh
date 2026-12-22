@@ -94,14 +94,6 @@ apds_record_file() {
   node -p 'Buffer.from(process.argv[1]).toString("hex")' "$1"
 }
 
-post_path() {
-  node --input-type=module - "$top" "$1" <<'JS'
-import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
-const { recordPath } = await import(pathToFileURL(join(process.argv[2], 'core.mjs')))
-console.log(recordPath(process.argv[3]))
-JS
-}
 
 git init -q -b main --object-format=sha1 "$scratch/source"
 printf 'v1\n' >"$scratch/source/file.txt"
@@ -333,26 +325,19 @@ assert.equal(new Set([...first.heads, ...second.heads].map(entry => entry.id)).s
 JS
 test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$pagPort/gossip/heads?after=!!!")" = 400
 
-# (4c) Direct retrieval by ID: the exact envelope, CORS, and misses for missing or invalid records.
-p2path=$(post_path "$p2")
-curl -fsS -D "$scratch/post.headers" "http://127.0.0.1:$portA/posts/$p2path" -o "$scratch/post.body"
-grep -i -F 'access-control-allow-origin: *' "$scratch/post.headers" >/dev/null
+# (4c) Direct canonical retrieval validates the envelope, CORS, and absent IDs.
 encodedP2=$(node -p 'encodeURIComponent(process.argv[1])' "$p2")
+curl -fsS -D "$scratch/post.headers" "http://127.0.0.1:$portA/records/sync?id=$encodedP2" -o "$scratch/post.body"
+grep -i -F 'access-control-allow-origin: *' "$scratch/post.headers" >/dev/null
 curl -fsS "http://127.0.0.1:$apds_port_a/records/sync?id=$encodedP2" >"$scratch/p2.apds"
-node -e 'const fs = require("node:fs"); require("node:assert/strict").deepEqual(...process.argv.slice(1).map(file => JSON.parse(fs.readFileSync(file))).map((value, index) => index ? value.records[0] : value))' "$scratch/post.body" "$scratch/p2.apds"
+cmp "$scratch/post.body" "$scratch/p2.apds"
 p2file=$(apds_record_file "$p2")
 p3file=$(apds_record_file "$p3")
-test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portA/posts/$(post_path 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=')")" = 404
-test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portA/posts/not-a-hash")" = 404
-cp "$scratch/apds-b/$p2file" "$scratch/p2.bak"
-printf 'corrupt' > "$scratch/apds-b/$p2file"
-test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portB/posts/$p2path")" = 404
-cp "$scratch/apds-b/$p3file" "$scratch/apds-b/$p2file"
-test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portB/posts/$p2path")" = 404
-cp "$scratch/p2.bak" "$scratch/apds-b/$p2file"
+curl -fsSG --data-urlencode 'id=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' "http://127.0.0.1:$portA/records/sync" | grep -F '"records":[]' >/dev/null
+test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portA/records/sync?id=not-a-hash")" = 400
 
 # (4d) A gap the poll cannot repair is repaired by direct retrieval: the
-# shim drops p2 from the poll, so only /posts/<id> can bring it back.
+# shim drops p2 from the poll, so only /records/sync?id=<id> can bring it back.
 rm "$scratch/apds-b/$p2file"
 start_shim drop-post --drop-id "$p2"
 repairOut=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$shimPort")

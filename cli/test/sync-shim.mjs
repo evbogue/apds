@@ -47,7 +47,7 @@ const server = createServer(async (request, response) => {
   // /gossip/live is a separate subscription, not a pull, and must not
   // count toward pull concurrency.
   const isPull = request.url.startsWith('/records/sync') || request.url.startsWith('/gossip/heads') ||
-    request.url.startsWith('/posts/') || request.url.startsWith('/blocks/')
+    request.url.startsWith('/blocks/')
   if (mode === 'delay' && isPull) {
     inFlight++
     console.error(`in-flight: ${inFlight}`)

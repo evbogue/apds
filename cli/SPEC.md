@@ -241,7 +241,7 @@ terminal page preserves the prior cursor, a cursor the peer rejects with
 400 falls back to a full re-page once (reported as `cursorReplay: true`
 in the pull result), and a failed pull never moves the stored cursor. The
 cursor is efficiency only: it cannot lose records, because head discovery
-(`GET /gossip/heads` plus direct `GET /posts/<record-id>` fetches) still
+(`GET /gossip/heads` plus direct `GET /records/sync?id=<record-id>` fetches) still
 runs on every pull and retrieves anything the resumed poll cannot see. The
 Trystero room path has no peer origin and keeps starting from the
 beginning; its selected-head walk already handles retries.
@@ -259,10 +259,7 @@ opaque exclusive continuation cursor and null at the end; a malformed
 cursor is a 400. A tip is a held post no other held post of the same
 author references as `previous`, so forks and independent legacy roots
 are all listed, profiles included, git announcements excluded.
-`GET /posts/<record-id>` takes the canonical unpadded Base64url record
-ID and returns the exact signed JSON envelope for that verified public
-post. Unknown, malformed, pending, and rejected IDs all return the same
-404; corrupt stored bytes return 503 with no bytes.
+`GET /records/sync?id=<record-id>` takes the canonical padded Base64 record ID and returns matching exact signed envelopes. An unknown ID yields an empty records array; malformed IDs are rejected.
 
 The native pull fetches the unfiltered head inventory on every pull,
 applies following locally, and fetches unknown tips and missing

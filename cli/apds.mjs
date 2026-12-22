@@ -200,38 +200,6 @@ async function serveHeads(root, response, query) {
   }
 }
 
-// Direct retrieval of one verified public post by its canonical unpadded
-// Base64url record ID (SYNC_IMPLEMENTATION_WORK_ORDER.md §3). Returns the
-// exact signed JSON envelope. Unknown, malformed, pending, and rejected
-// IDs all return the same 404; corrupt stored bytes return 503 with no
-// bytes.
-async function servePostById(root, response, pathId) {
-  let id
-  try {
-    id = base64Encode(decodeHash(pathId, 32, true))
-  } catch {
-    response.writeHead(404).end('Unknown post\n')
-    return
-  }
-  try {
-    const bytes = await createFsStore(root).getPost(id)
-    if (bytes === undefined) {
-      response.writeHead(404).end('Unknown post\n')
-      return
-    }
-    const record = parseJson(bytes)
-    requireThat(record?.id === id, 'Stored post does not match its record ID')
-    await verifySocialRecord(record)
-    response.writeHead(200, {
-      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-      'Access-Control-Allow-Origin': '*'
-    }).end(bytes)
-  } catch (error) {
-    console.error(error.message)
-    response.writeHead(503).end('Post unavailable\n')
-  }
-}
-
 async function readBlock(root, hash) {
   const bytes = await createFsStore(root).getBlock(hash, maxManifest)
   if (bytes !== undefined) requireThat(await verifyBlock(bytes, hash), 'Corrupt AndFS block')
@@ -460,19 +428,6 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
         }
         return
       }
-      const gitRecord = /^\/git\/records\/([A-Za-z0-9_-]{43})$/.exec(pathname)
-      if (gitRecord && !query) {
-        const id = Buffer.from(gitRecord[1], 'base64url').toString('base64')
-        try {
-          const bytes = await createFsStore(root).getRecord(id)
-          requireThat(bytes && bytes.length <= 128 * 1024, 'Git record unavailable')
-          const record = parseJson(bytes)
-          requireThat(record.id === id && recordPath(id) === gitRecord[1], 'Git record ID mismatch')
-          await verifyGitRecord(record, recordAuthor(record))
-          response.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(bytes)
-        } catch { response.writeHead(404).end('Git record unavailable\n') }
-        return
-      }
       if (pathname.startsWith('/api/git/')) {
         await serveGitRead(root, verified, pathname, query, response)
         return
@@ -516,11 +471,6 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       }
       if (pathname === '/gossip/heads') {
         await serveHeads(root, response, query)
-        return
-      }
-      const postById = /^\/posts\/([A-Za-z0-9_-]{43})$/.exec(pathname)
-      if (postById) {
-        await servePostById(root, response, postById[1])
         return
       }
       const wiredoveBlock = /^\/blobs\/([A-Za-z0-9_-]{43})$/.exec(pathname)
