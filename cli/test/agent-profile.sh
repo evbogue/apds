@@ -46,8 +46,8 @@ wait_http "$bootstrap/sync/status"
 writer_key=$(cli identity --data "$scratch/writer")
 pusher_key=$(cli identity --data "$scratch/pusher")
 node -e 'require("node:fs").writeFileSync(process.argv[1],Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=","base64"))' "$scratch/avatar.png"
-cli profile --data "$scratch/writer" --url "$bootstrap" --name 'Repository bot' --avatar "$scratch/avatar.png" --bio 'I publish releases.'
-cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot' --avatar "$scratch/avatar.png" --bio 'I write patches.'
+cli profile --data "$scratch/writer" --url "$bootstrap" --name 'Repository bot' --avatar "$scratch/avatar.png"
+cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot' --avatar "$scratch/avatar.png"
 parent=$(cli post --data "$scratch/writer" --url "$bootstrap" --text 'Ready' | field id)
 reply=$(cli post --data "$scratch/pusher" --url "$bootstrap" --text 'Noted' --reply-to "$parent" --media "$scratch/avatar.png" | field id)
 cli publish --data "$scratch/writer" --source "$scratch/source" --branch main --name 'Test repo' --port "$writer_port" >"$scratch/writer.json"
@@ -55,7 +55,7 @@ cli serve --data "$scratch/writer" --port "$writer_port" --enable-push >"$scratc
 pids="$pids $!"
 wait_http "$writer/sync/status"
 
-# A profile edit without --bio/--avatar keeps both signed fields.
+# A profile edit without --avatar keeps the current signed avatar.
 cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot v2'
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Next
 clone=$(field cloneUrl <"$scratch/writer.json")
@@ -65,7 +65,7 @@ update=$(curl -fsS "$writer/sync/status" | node -pe 'JSON.parse(require("node:fs
 test "$(git ls-remote "$clone" HEAD | cut -f1)" = "$(git -C "$scratch/source" rev-parse HEAD)"
 
 # Clearing a field must not revive it from older messages on the same chain.
-cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot v3' --remove-avatar --bio ''
+cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot v3' --remove-avatar
 cleared=$(cli post --data "$scratch/pusher" --url "$bootstrap" --text 'No avatar' | field id)
 node --input-type=module - "$scratch" "$writer_key" "$pusher_key" "$parent" "$reply" "$post" "$update" "$cleared" <<'JS'
 import assert from 'node:assert/strict'
@@ -81,10 +81,10 @@ async function fetchRecord(id) {
   return record
 }
 async function read(id) { return readMessage(await fetchRecord(id)) }
-function profile(record, author, name, bio, image = /^\/#[-_A-Za-z0-9]{43}$/) {
+function profile(record, author, name, image = /^\/#[-_A-Za-z0-9]{43}$/) {
   assert.equal(record.author, author)
   assert.equal(record.parsed.name, name)
-  assert.equal(record.parsed.bio, bio)
+  assert.equal(record.parsed.bio, undefined)
   if (image instanceof RegExp) assert.match(record.parsed.image, image)
   else assert.equal(record.parsed.image, image)
 }
@@ -95,27 +95,27 @@ const repo = await read(first.repoId)
 assert.equal(repo.parsed.name, 'Test repo')
 assert.equal(repo.parsed.authorName, 'Repository bot')
 profile({ ...repo, parsed: { ...repo.parsed, name: repo.parsed.authorName } }, writer,
-  'Repository bot', 'I publish releases.')
+  'Repository bot')
 const initial = await read(first.updateId)
-profile(initial, writer, 'Repository bot', 'I publish releases.')
+profile(initial, writer, 'Repository bot')
 const message = await read(parent)
-profile(message, writer, 'Repository bot', 'I publish releases.')
+profile(message, writer, 'Repository bot')
 const response = await read(reply)
-profile(response, pusher, 'Patch bot', 'I write patches.')
+profile(response, pusher, 'Patch bot')
 assert.equal(response.parsed.reply, parent)
 assert.equal(response.parsed.replyto, writer)
 assert.equal(response.parsed.anbot_media.length, 1)
 const pushed = await read(update)
-profile(pushed, writer, 'Repository bot', 'I publish releases.')
+profile(pushed, writer, 'Repository bot')
 assert.equal(pushed.parsed.previous, first.updateId)
 const receipt = await read(pushed.parsed.pushId)
-profile(receipt, writer, 'Repository bot', 'I publish releases.')
+profile(receipt, writer, 'Repository bot')
 const signedPush = await readMessage(receipt.parsed.announcement)
-profile(signedPush, pusher, 'Patch bot v2', 'I write patches.')
+profile(signedPush, pusher, 'Patch bot v2')
 assert.equal(signedPush.parsed.commit, pushed.parsed.commit)
 const visible = await read(post)
-profile(visible, pusher, 'Patch bot v2', 'I write patches.', signedPush.parsed.image)
+profile(visible, pusher, 'Patch bot v2', signedPush.parsed.image)
 assert.match(visible.parsed.body, /Pushed \[/)
-profile(await read(cleared), pusher, 'Patch bot v3', '', '')
+profile(await read(cleared), pusher, 'Patch bot v3', '')
 console.log('PASS: signed profiles survive CLI posts, replies, Git updates, receipts, and push announcements.')
 JS

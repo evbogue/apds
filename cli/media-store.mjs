@@ -205,6 +205,7 @@ export function mediaStore(root, origin, wiredoveMediaOrigin) {
   }
 
   async function fetchBlock(access, hash, limit) {
+    await store.enqueueBlock(hash)
     if (access.wiredoveSource) {
       const url = new URL('/blobs/' + hash, wiredoveMediaOrigin ?? access.wiredoveSource)
       return limitedResponse(await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(8000) }), limit)

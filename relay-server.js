@@ -5,8 +5,8 @@ import { isDigest } from './lib/partition-store.js'
 
 export const isStaticAsset = path => /^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(path === '/' ? '/index.html' : path)
 
-export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip }) {
-  await apds.start(namespace, store, privateStore)
+export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip, openSignature }) {
+  await apds.start(namespace, store, privateStore, openSignature)
 
   if (!await apds.pubkey()) {
     const keypair = await apds.generate()
@@ -33,12 +33,6 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     return true
   }
 
-  const requestHash = (ws, hash) => {
-    if (!isHash(hash)) { return }
-    if (!canRequest(hash)) { return }
-    if (ws.readyState === 1) { ws.send(hash) }
-  }
-
   const requestFromPeer = (send, hash) => {
     if (!isHash(hash)) { return }
     if (!canRequest(hash)) { return }
@@ -63,43 +57,56 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
   gossipQueue.start()
   const gitTimer = gitGossip && setInterval(() => {
     gitGossip.scan(sockets).catch(error => console.error('[git gossip] scan failed', error))
+    gitGossip.retryBlocks?.(sockets)?.catch(error => console.error('[block queue] scan failed', error))
   }, 3000)
   const imageTimer = gitGossip && setInterval(() => {
     gitGossip.scanImages(sockets).catch(error => console.error('[image gossip] scan failed', error))
   }, 5000)
 
-  const apdsbot = (ws) => {
-    sockets.add(ws)
-    ws.onopen = async () => {
-      setTimeout(async () => {
-        const q = await apds.query()
-        for (const m of q) {
-          if (m.text) {
-            const yaml = await apds.parseYaml(m.text)
-            if (yaml.image) {
-              const get = await apds.get(yaml.image)
-              if (!get) {
-                requestHash(ws, yaml.image)
-              }
-            }
-            if (yaml.body) {
-              const images = yaml.body.match(/!\[.*?\]\((.*?)\)/g)
-              if (images) {
-                for (const image of images) {
-                  const src = image.match(/!\[.*?\]\((.*?)\)/)[1]
-                  const imgBlob = await apds.get(src)
-                  if (!imgBlob) {
-                    requestHash(ws, src)
-                  }
-                }
-              }
-            }
-            //console.log(yaml)
+  let legacyImageTimer
+  let legacyImageRevision
+  let stopped = false
+  function scheduleLegacyImageScan() {
+    if (legacyImageTimer !== undefined || legacyImageRevision === apds.getRecordRevision()) return
+    legacyImageTimer = setTimeout(async () => {
+      try {
+        await apds.ensureOpenLog()
+        const revision = apds.getRecordRevision()
+        const records = [...await apds.query()]
+        const hashes = new Set()
+        for (const [index, record] of records.entries()) {
+          if (stopped) return
+          // One scan serves all connecting peers, with time for HTTP and WS
+          // requests between batches of synchronous reads and YAML parsing.
+          if (index && index % 32 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+          if (!record.text) continue
+          const fields = await apds.parseYaml(record.text)
+          if (isHash(fields.image)) hashes.add(fields.image)
+          if (typeof fields.body !== 'string') continue
+          for (const image of fields.body.matchAll(/!\[[^\n]*?\]\(([^\n]*?)\)/g)) {
+            if (isHash(image[1])) hashes.add(image[1])
           }
         }
-        //console.log(q)
-      }, 1000)
-      console.log('CONNECTED!')
+        let checked = 0
+        for (const hash of hashes) {
+          if (stopped) return
+          if (checked++ % 32 === 0) await new Promise(resolve => setTimeout(resolve, 0))
+          await gossipQueue.enqueue(hash)
+        }
+        legacyImageRevision = revision
+      } catch (error) {
+        console.error('[image gossip] legacy scan failed', error)
+      } finally {
+        legacyImageTimer = undefined
+      }
+    }, 1000)
+  }
+
+  const apdsbot = (ws, upstream = false) => {
+    sockets.add(ws)
+    ws.onopen = async () => {
+      scheduleLegacyImageScan()
+      if (!upstream) console.log('CONNECTED! inbound peer')
     }
     ws.onmessage = async (m) => {
       try {
@@ -115,7 +122,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
     }
     const disconnected = () => {
-      if (sockets.delete(ws)) console.log('DISCONNECTED!')
+      if (sockets.delete(ws) && !upstream) console.log('[relay] inbound peer disconnected')
     }
     ws.onclose = disconnected
     ws.onerror = disconnected
@@ -153,9 +160,20 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
     }
     const yaml = await apds.parseYaml(msg)
-    if (gitGossip && yaml.type === 'git-update' && yaml.repo?.format === 'anproto' &&
+    if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type) && yaml.repo?.format === 'anproto' &&
         isHash(yaml.repo.id) && !await apds.get(yaml.repo.id)) {
       requestFromPeer(send, yaml.repo.id)
+    }
+    if (gitGossip && yaml.type === 'git-update') {
+      // Auto-pull on receipt: don't wait for the 3s scan timer. The scan
+      // requests the bundle manifest+chunks from gossip peers; the old
+      // tip keeps serving until the bundle is complete.
+      gitGossip.scan(sockets).catch(error => console.error('[git gossip] receipt scan failed', error))
+    }
+    if (gitGossip && ['git-update', 'git-writers'].includes(yaml.type)) {
+      for (const dependency of [yaml.policy, yaml.previousPolicy, yaml.base]) {
+        if (isHash(dependency) && !await apds.get(dependency)) requestFromPeer(send, dependency)
+      }
     }
     if (yaml.previous) {
       const prev = await apds.get(yaml.previous)
@@ -316,25 +334,148 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     if (newContent) broadcast(content)
     if (added) broadcast(signature)
   }
-  return { handle, publishRecord, attachSocket: apdsbot, stop() { clearInterval(gitTimer); clearInterval(imageTimer); gossipQueue.stop() } }
+  // Catch-up replication: ask a known peer for its per-author heads, then
+  // walk each head's `previous` chain back to a post already held with its
+  // content. Peering alone is push-only, so without this a fresh node never
+  // sees posts that predate its connection. Every fetched byte is verified
+  // before ingest: signatures must open and hash to the requested record id
+  // (apds.add re-verifies), content must hash to the requested digest.
+  let replicating = false
+  async function replicateFrom(origin, { maxFetches = 20000, concurrency = 8 } = {}) {
+    if (replicating) return { heads: 0, fetched: 0, skipped: true }
+    replicating = true
+    try {
+      const response = await fetch(new URL('/gossip/heads', origin), {
+        signal: AbortSignal.timeout(30000)
+      })
+      if (!response.ok) throw new Error(`heads request failed with status ${response.status}`)
+      const { heads } = await response.json()
+      if (!Array.isArray(heads)) throw new Error('invalid heads response')
+      await apds.ensureOpenLog()
+      const held = new Set()
+      for (const record of await apds.query()) if (record.text) held.add(record.hash)
+      let fetched = 0
+      const seen = new Set()
+      const fetchHash = async (hash) => {
+        if (seen.has(hash) || fetched >= maxFetches) return []
+        seen.add(hash)
+        fetched++
+        const reply = await fetch(new URL('/gossip', origin), {
+          method: 'POST', body: hash, signal: AbortSignal.timeout(30000)
+        })
+        if (!reply.ok) return []
+        const { messages } = await reply.json().catch(() => ({}))
+        return Array.isArray(messages) ? messages.filter(m => typeof m === 'string') : []
+      }
+      // Ingest one record by id; returns its parsed fields, or null when the
+      // peer cannot supply a verified copy.
+      const ingestRecord = async (id) => {
+        for (const message of await fetchHash(id)) {
+          const inspected = await apds.inspectRecord(message, id)
+          if (!inspected) continue
+          const contentHash = inspected.opened.substring(13)
+          let content = await apds.get(contentHash)
+          if (content === undefined || await apds.hash(content) !== contentHash) {
+            content = undefined
+            for (const candidate of await fetchHash(contentHash)) {
+              if (await apds.hash(candidate) === contentHash) { content = candidate; break }
+            }
+            if (content === undefined) return null
+            await handleIncomingMessage(content, () => {})
+          }
+          await handleIncomingMessage(message, () => {})
+          held.add(id)
+          return await apds.parseYaml(content).catch(() => null)
+        }
+        return null
+      }
+      const queue = heads.filter(head => isHash(head?.id) && isHash(head?.author))
+      let index = 0
+      const worker = async () => {
+        while (index < queue.length) {
+          const head = queue[index++]
+          let id = head.id
+          const chain = new Set()
+          while (isHash(id) && !held.has(id) && !chain.has(id)) {
+            chain.add(id)
+            const fields = await ingestRecord(id).catch(() => null)
+            if (!fields) break
+            // Media blobs ride the same digest fetch; missing ones stay a
+            // gap for gossip rather than blocking the chain walk.
+            for (const blob of [fields.image]) {
+              if (isHash(blob) && !await apds.get(blob)) {
+                for (const candidate of await fetchHash(blob).catch(() => [])) {
+                  if (await apds.hash(candidate) === blob) {
+                    await handleIncomingMessage(candidate, () => {})
+                    break
+                  }
+                }
+              }
+            }
+            id = fields.previous
+          }
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(concurrency, queue.length) }, worker))
+      if (fetched) console.log(`[replicate] heads ${queue.length} fetched ${fetched} from ${origin}`)
+      return { heads: queue.length, fetched }
+    } finally {
+      replicating = false
+    }
+  }
+  return { handle, publishRecord, replicateFrom, attachSocket: apdsbot, stop() {
+    stopped = true
+    clearTimeout(legacyImageTimer)
+    clearInterval(gitTimer)
+    clearInterval(imageTimer)
+    gossipQueue.stop()
+  } }
 }
 
 // Both runtimes speak the same text-frame protocol as existing clients.
-export function connectPeer(relay, url) {
+export function connectPeer(relay, url, onConnect, { replicateIntervalMs = 30000 } = {}) {
   const endpoint = new URL(url)
   if (!['ws:', 'wss:'].includes(endpoint.protocol)) {
     throw new Error('APDS_PEER must be a WebSocket URL')
   }
+  // The known peer doubles as the replication source: heads over HTTP on
+  // the same host, then verified chain walks back to held posts.
+  const origin = `${endpoint.protocol === 'wss:' ? 'https:' : 'http:'}//${endpoint.host}`
   let socket
   let retry
   let stopped = false
+  // Never print credentials, paths or query tokens from the peer URL.
+  const peer = endpoint.origin
+  const replicate = () => {
+    if (stopped || !replicateIntervalMs) return
+    relay.replicateFrom?.(origin).catch(error =>
+      console.error('[replicate] failed', error.message))
+  }
+  const replicateTimer = replicateIntervalMs
+    ? setInterval(replicate, replicateIntervalMs) : null
   const connect = () => {
+    console.log('[peer] Connecting to', peer)
+    let opened = false
     const current = new WebSocket(endpoint)
     socket = current
     current.binaryType = 'arraybuffer'
-    relay.attachSocket(current)
-    const reconnect = () => {
+    relay.attachSocket(current, true)
+    current.addEventListener('open', () => {
+      opened = true
+      console.log('CONNECTED! upstream peer', peer)
+      replicate()
+    })
+    if (onConnect) current.addEventListener('open', () => {
+      onConnect(current).catch(error => console.error('[git gossip] reconnect failed', error.message))
+    })
+    const reconnect = event => {
       if (stopped || retry !== undefined || socket !== current) return
+      const failure = opened ? 'Connection lost' : 'WebSocket handshake failed'
+      const detail = event.error?.cause?.code || event.error?.code ||
+        (event.type === 'close' ? `close code ${event.code}` : event.message || event.error?.message)
+      const reason = detail ? String(detail).replace(/(?:https?|wss?):\/\/\S+/gi, '[URL]') :
+        'check network, TLS and proxy settings'
+      console.warn(`[peer] ${failure} for ${peer} (${reason}). Retrying in 1s`)
       retry = setTimeout(() => {
         retry = undefined
         connect()
@@ -347,6 +488,7 @@ export function connectPeer(relay, url) {
   return () => {
     stopped = true
     clearTimeout(retry)
+    clearInterval(replicateTimer)
     socket.close()
   }
 }

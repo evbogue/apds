@@ -13,7 +13,7 @@
 //   getPost(id) -> Uint8Array | undefined
 //   putPost(id, bytes) -> boolean, true when newly stored, never overwrites
 //   getSelection() -> object | undefined
-//   putSelection(selection) -> replaces the stored selection
+//   putSelection(selection, expected?) -> replaces selection if the expected update and policy still match
 //
 // Record and post keys use core recordPath(id): the unpadded Base64url form
 // Stores hold bytes only; verification stays in core.mjs and in callers.
@@ -71,7 +71,12 @@ export function memoryStore() {
     async getSelection() {
       return selection && parseJson(selection)
     },
-    async putSelection(value) {
+    async putSelection(value, expected) {
+      if (expected !== undefined) {
+        const current = selection && parseJson(selection)
+        requireThat(current?.updateId === expected?.updateId && current?.policyId === expected?.policyId,
+          'Selection changed while syncing. Retry.')
+      }
       selection = utf8Encode(JSON.stringify(value))
     }
   }

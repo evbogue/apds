@@ -39,6 +39,8 @@ import {
   requireThat, utf8Decode, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
+import { bundlePayloadPlan, fullBundleFormat, incrementalBundleFormat } from './git-bundles.mjs'
+import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
 import { findGaps } from './chain.mjs'
 
@@ -109,17 +111,23 @@ function belongsToRepo(body, repoId) {
   return body?.repo?.id === repoId
 }
 
-function isGitUpdate(body, repoId) {
+function isGitUpdate(body, repoId, supportsIncremental) {
   return body?.anbot === 1 && body.type === 'git-update' &&
     body.repo?.format === 'anproto' && body.repo.id === repoId &&
     typeof body.ref === 'string' && typeof body.commit === 'string' &&
-    body.bundle?.format === 'andfs-v1' && typeof body.bundle.id === 'string' &&
+    (body.bundle?.format === fullBundleFormat ||
+      (supportsIncremental && body.bundle?.format === incrementalBundleFormat)) &&
+    typeof body.bundle.id === 'string' &&
     (body.previous === undefined || body.previous === null || typeof body.previous === 'string')
 }
 
 export async function pull(store, baseUrl, options = {}) {
   const base = baseUrl?.replace(/\/+$/, '')
-  const { transport, expectedRepo } = options
+  const { transport, expectedRepo, releaseRevision } = options
+  // The block verifier alone cannot prove a prerequisite is present and
+  // cleanly applied. Do not let a browser/block-only caller opt in.
+  const supportsIncremental = options.verifyIncrementalBundles === true &&
+    typeof options.verifyBundle === 'function'
   const readPoll = transport ? async cursor => {
     const bytes = await transport.poll(cursor)
     requireThat(bytes instanceof Uint8Array && bytes.byteLength <= maxPollBytes, 'Invalid poll response')
@@ -175,14 +183,25 @@ export async function pull(store, baseUrl, options = {}) {
     }
   }
 
+  async function requestBlock(hash, kind) {
+    try {
+      await store.enqueueBlock?.(hash)
+      const bytes = await readBlock(hash)
+      requireThat(await verifyBlock(bytes, hash), 'Corrupt AndFS block')
+      return bytes
+    } catch (error) {
+      error.missing = { id: hash, kind }
+      throw error
+    }
+  }
+
   async function ensureBundle(update) {
     const bundleId = update.body.bundle.id
     let fetched = 0
     let manifestBytes = await store.getBlock(bundleId, maxManifest)
     if (manifestBytes === undefined) {
-      manifestBytes = await readBlock(bundleId)
+      manifestBytes = await requestBlock(bundleId, 'manifest')
       requireThat(manifestBytes.length <= maxManifest, 'Block exceeds size limit')
-      requireThat(await verifyBlock(manifestBytes, bundleId), 'Corrupt AndFS block')
       await store.putBlock(bundleId, manifestBytes)
       fetched++
     } else {
@@ -194,9 +213,8 @@ export async function pull(store, baseUrl, options = {}) {
       const expected = Math.min(chunkSize, remaining)
       let chunk = await store.getBlock(hash, expected)
       if (chunk === undefined) {
-        chunk = await readBlock(hash)
+        chunk = await requestBlock(hash, 'chunk')
         requireThat(chunk.length === expected, 'Unexpected AndFS chunk length')
-        requireThat(await verifyBlock(chunk, hash), 'Corrupt AndFS block')
         await store.putBlock(hash, chunk)
         fetched++
       } else {
@@ -216,6 +234,7 @@ export async function pull(store, baseUrl, options = {}) {
   const repos = verified.filter(({ body }) => isGitRepo(body))
   let repoId
   let publisher
+  let repoBody
   let localCurrent = null
   if (previous) {
     // An incremental page may contain only social records or no records:
@@ -228,32 +247,62 @@ export async function pull(store, baseUrl, options = {}) {
     const repoBytes = await store.getRecord(repoId)
     requireThat(repoBytes, 'Local repository record is missing')
     const repoRecord = parseJson(repoBytes)
-    const repoBody = (await verifyGitRecord(repoRecord, recordAuthor(repoRecord))).body
+    repoBody = (await verifyGitRecord(repoRecord, recordAuthor(repoRecord))).body
     requireThat(isGitRepo(repoBody), 'Local repository record is invalid')
     publisher = recordAuthor(repoRecord)
-    const currentBytes = await store.getRecord(previous.updateId)
-    requireThat(currentBytes, 'Local selected update is missing')
-    const currentRecord = parseJson(currentBytes)
-    const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
-    requireThat(isGitUpdate(currentBody, repoId) && recordAuthor(currentRecord) === publisher &&
-      currentBody.ref === previous.ref, 'Local selected update is invalid')
-    localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
-    if (repos.length > 0) {
-      requireThat(repos.some(({ record }) => record.id === repoId),
-        'Remote serves a different repository')
+    if (previous.updateId) {
+      const currentBytes = await store.getRecord(previous.updateId)
+      requireThat(currentBytes, 'Local selected update is missing')
+      const currentRecord = parseJson(currentBytes)
+      const currentBody = (await verifyGitRecord(currentRecord, recordAuthor(currentRecord))).body
+      requireThat(isGitUpdate(currentBody, repoId, supportsIncremental) && currentBody.ref === previous.ref, 'Local selected update is invalid')
+      await readAuthorizedUpdate(id => readSignedGitRecord(store, id), repoId, publisher, previous.updateId)
+      localCurrent = { record: currentRecord, body: currentBody, timestamp: envelopeTimestamp(currentRecord.signature) }
     }
   } else {
-    requireThat(repos.length === 1, repos.length === 0
-      ? 'Remote serves no repository' : 'Remote serves multiple repositories')
-    repoId = repos[0].record.id
-    publisher = recordAuthor(repos.find(({ record }) => record.id === repoId).record)
+    const matches = expectedRepo === undefined ? repos : repos.filter(({ record }) => recordPath(record.id) === expectedRepo)
+    requireThat(matches.length === 1, matches.length === 0
+      ? 'Remote serves no matching repository' : 'Select a repository hash when the peer serves multiple repositories')
+    const repoEntry = matches[0]
+    repoId = repoEntry.record.id
+    publisher = recordAuthor(repoEntry.record)
+    repoBody = repoEntry.body
   }
 
   requireThat(expectedRepo === undefined || recordPath(repoId) === expectedRepo,
     'Remote serves a different repository than requested')
-  const held = verified.filter(({ record, body }) =>
-    (isGitRepo(body) && record.id === repoId) ||
-    (belongsToRepo(body, repoId) && recordAuthor(record) === publisher))
+  if (releaseRevision) {
+    requireThat(transport && !previous, 'Release recovery requires a fresh peer-backed selection')
+    requireThat(publisher === releaseRevision.publisher, 'Repository publisher differs from release')
+  }
+  const received = new Map(verified.filter(entry => entry.body).map(entry => [entry.record.id, entry]))
+  const read = async id => {
+    const entry = received.get(id)
+    return entry ? { ...entry, author: recordAuthor(entry.record) } : readSignedGitRecord(store, id)
+  }
+  const policyRefs = new Set(verified.filter(({ record, body }) =>
+    body?.type === 'git-writers' && body.repo.id === repoId && recordAuthor(record) === publisher)
+    .map(({ body }) => body.ref))
+  requireThat(previous || policyRefs.size <= 1, 'Select a Git ref before syncing multiple writer policies')
+  const selectedRef = previous?.ref ?? releaseRevision?.ref ?? repoBody?.defaultRef ?? [...policyRefs][0]
+  const ref = selectedRef ?? 'refs/heads/master'
+  const { id: policyId, policies } = await chooseWriterPolicy(
+    read, repoId, publisher, previous?.policyId ?? localCurrent?.body.policy, verified.filter(entry => entry.body), ref)
+  const policy = policies.get(policyId)
+  const allowedUpdate = ({ record, body }) => isGitUpdate(body, repoId, supportsIncremental) &&
+    (!selectedRef || body.ref === selectedRef) &&
+    (!body.policy || policies.get(body.policy)?.ref === body.ref) &&
+    writerAllowed(policies.get(body.policy), recordAuthor(record), publisher, body.ref)
+
+  const held = verified.filter(entry => {
+    const { record, body } = entry
+    if (isGitRepo(body)) return record.id === repoId
+    if (!belongsToRepo(body, repoId)) return false
+    if (body.type === 'git-writers') return policies.has(record.id)
+    if (body.type === 'git-update') return allowedUpdate(entry)
+    return recordAuthor(record) === publisher || [...policies.values()].some(policy =>
+      policy.writers.includes(recordAuthor(record)))
+  })
   // HTTP compatibility retains the existing cutoff at a previously stored record.
   // Room replication walks to the selected head so a retry fetches all missing
   // bundles even when an earlier pull stored the update records already.
@@ -264,11 +313,56 @@ export async function pull(store, baseUrl, options = {}) {
     }
     // The selected update is the walk cutoff even when the incremental
     // page does not repeat it.
-    if (previous) heldBefore.add(previous.updateId)
+    if (previous?.updateId) heldBefore.add(previous.updateId)
   }
   let stored = 0
+  const proposalDependencies = new Map()
+  async function readProposalDependency(id) {
+    if (proposalDependencies.has(id)) return proposalDependencies.get(id)
+    requireThat(proposalDependencies.size < 32768, 'Merge proposal dependency limit exceeded')
+    let entry
+    try { entry = await read(id) }
+    catch (error) {
+      if (!error.missing) throw error
+      let record
+      if (transport?.record) record = await transport.record(id)
+      else if (!transport) {
+        const response = await fetch(base + '/git/records/' + recordPath(id), {
+          redirect: 'error', signal: AbortSignal.timeout(requestTimeout)
+        })
+        if (response.ok) {
+          const reader = response.body.getReader()
+          let length = 0
+          const chunks = []
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              length += value.length
+              requireThat(length <= 128 * 1024, 'Git record exceeds size limit')
+              chunks.push(value)
+            }
+          } finally { await reader.cancel() }
+          record = parseJson(utf8Decode(concat(...chunks)))
+        } else await response.body?.cancel()
+      }
+      if (!record) throw error
+      requireThat(record.id === id, 'Unexpected Git record ID')
+      const author = recordAuthor(record)
+      entry = { record, author, body: (await verifyGitRecord(record, author)).body }
+    }
+    if (await store.putRecord(id, utf8Encode(JSON.stringify(entry.record)))) stored++
+    proposalDependencies.set(id, entry)
+    return entry
+  }
   for (const { record } of held) {
     if (await store.putRecord(record.id, utf8Encode(JSON.stringify(record)))) stored++
+  }
+
+  let expectedSelection = previous ?? null
+  if (previous && policyId && previous.policyId !== policyId) {
+    expectedSelection = { ...previous, policyId }
+    await store.putSelection(expectedSelection, previous)
   }
 
   // Posts replicate independently of the git chain: verify each post's
@@ -435,8 +529,19 @@ export async function pull(store, baseUrl, options = {}) {
 
   const updates = []
   for (const entry of verified) {
-    if (!isGitUpdate(entry.body, repoId) || recordAuthor(entry.record) !== publisher) continue
+    if (!allowedUpdate(entry)) continue
     updates.push({ ...entry, timestamp: envelopeTimestamp(entry.record.signature) })
+  }
+  if (!updates.length && !previous) {
+    requireThat(!releaseRevision, 'Signed update differs from release or is missing')
+    requireThat(isGitRepo(repoBody) && (repoBody.defaultRef ?? ref) === ref,
+      'Invalid empty repository genesis')
+    const selection = { repoId, ref, updateId: null, policyId }
+    await store.putSelection(selection, expectedSelection)
+    return { repoId, ref, updateId: null, stored, fetched: 0, posts, gaps, limitsHit, nextSince, cursorReplay }
+  }
+  if (!updates.length && previous && !previous.updateId) {
+    return { repoId, ref, updateId: null, stored, fetched: 0, posts, gaps, limitsHit, nextSince, cursorReplay }
   }
   // Resolve Git ancestry against both newly verified records and the
   // verified local selection: the locally selected update joins the tip
@@ -447,16 +552,36 @@ export async function pull(store, baseUrl, options = {}) {
   }
   requireThat(updates.length > 0, 'Remote has no updates')
   const byId = new Map(updates.map(update => [update.record.id, update]))
-  const referenced = new Set()
-  for (const update of updates) {
-    const prev = update.body.previous ?? null
-    if (prev !== null) referenced.add(prev)
+  let head
+  if (releaseRevision) {
+    head = byId.get(releaseRevision.updateId)
+    requireThat(head?.body.ref === releaseRevision.ref && head.body.commit === releaseRevision.commit,
+      'Signed update differs from release or is missing')
+    const pinnedPolicy = policies.get(head.body.policy)
+    if (pinnedPolicy) {
+      await walkWriterEpoch(read, repoId, publisher, head.body.policy, pinnedPolicy, [head.record.id])
+    }
+  } else {
+    const referenced = new Set(updates.flatMap(update => updateParents(update.body)))
+    let tips = updates.filter(update => !referenced.has(update.record.id))
+    if (policy) {
+      const eligible = updates.filter(update => update.body.policy === policyId)
+      const epoch = eligible.length
+        ? await walkWriterEpoch(read, repoId, publisher, policyId, policy, eligible.map(entry => entry.record.id))
+        : new Map()
+      const parents = new Set([...epoch.values()].flatMap(update => updateParents(update.body)))
+      tips = eligible.filter(update => !parents.has(update.record.id))
+      if (!tips.length) {
+        const fallback = localCurrent ?? await read(policy.base)
+        tips = [{ ...fallback, timestamp: envelopeTimestamp(fallback.record.signature) }]
+      }
+    }
+    checkConflictingTips(tips)
+    requireThat(tips.length > 0, 'Update chain has no tip')
+    tips.sort((a, b) => (a.timestamp - b.timestamp) ||
+      (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
+    head = tips.at(-1)
   }
-  const tips = updates.filter(update => !referenced.has(update.record.id))
-  requireThat(tips.length > 0, 'Update chain has no tip')
-  tips.sort((a, b) => (a.timestamp - b.timestamp) ||
-    (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))
-  const head = tips.at(-1)
 
   // Failures past the tip carry the incomplete update (and bundle, when a
   // bundle fetch fails) on the error, so the sync status can name what is
@@ -466,23 +591,31 @@ export async function pull(store, baseUrl, options = {}) {
   try {
     const segment = []
     const seen = new Set()
-    let current = head
-    while (current) {
-      requireThat(!seen.has(current.record.id), 'Update chain loops')
+    const pending = [head]
+    while (pending.length) {
+      const current = pending.pop()
+      if (seen.has(current.record.id)) continue
       seen.add(current.record.id)
-      if (transport ? previous?.updateId === current.record.id : heldBefore.has(current.record.id)) break
+      if (transport ? previous?.updateId === current.record.id : heldBefore.has(current.record.id)) continue
       segment.push(current)
-      const prev = current.body.previous ?? null
-      if (prev === null) break
-      current = byId.get(prev)
-      if (current === undefined) {
-        requireThat((await store.getRecord(prev)) !== undefined, 'Update chain is incomplete')
-        break
+      for (const parent of updateParents(current.body)) {
+        const entry = byId.get(parent)
+        if (entry) pending.push(entry)
+        else if (policy) pending.push(await read(parent))
+        else if ((await store.getRecord(parent)) === undefined) {
+          throw Object.assign(Error('Update chain is incomplete: ' + parent), {
+            missing: { kind: 'record', id: parent },
+          })
+        }
       }
     }
 
-    if (transport && previous) {
+    if (transport && previous?.updateId) {
       requireThat(seen.has(previous.updateId), 'Peer does not extend the selected update')
+    }
+    if (previous && !previous.updateId) {
+      requireThat(head.body.previous == null && (!policy || head.body.policy === policyId),
+        'First Git update must extend the empty repository base')
     }
 
     if (previous?.updateId === head.record.id && segment.length === 0) {
@@ -490,12 +623,23 @@ export async function pull(store, baseUrl, options = {}) {
     }
     const targets = segment.includes(head) ? segment : [head, ...segment]
     for (const update of targets) {
+      await verifyMergeProposal(readProposalDependency, repoId, publisher, update.body, recordAuthor(update.record))
+    }
+    // No historical Git payload is needed before a verified checkpoint,
+    // but the signed records and authorization history stay available.
+    const payloads = supportsIncremental && targets.some(({ body }) => body.bundle.format === incrementalBundleFormat)
+      ? await bundlePayloadPlan(head,
+        id => readAuthorizedUpdate(readProposalDependency, repoId, publisher, id))
+      : targets
+    for (const update of payloads) {
       try {
         fetched += await ensureBundle(update)
       } catch (error) {
         if (error && typeof error === 'object') {
           error.updateId ??= update.record.id
           error.bundleId ??= update.body.bundle.id
+          error.pendingRevision = { repoId, ref: head.body.ref, commit: head.body.commit,
+            selectedUpdateId: previous?.updateId ?? null }
         }
         throw error
       }
@@ -503,10 +647,14 @@ export async function pull(store, baseUrl, options = {}) {
     const verify = options.verifyBundle ??
       (async ({ body }) => { await reassembleBundle(store, body.bundle.id) })
     await verify({ id: head.record.id, body: head.body, repoId })
-    await store.putSelection({ repoId, ref: head.body.ref, updateId: head.record.id })
+    await store.putSelection({ repoId, ref: head.body.ref, updateId: head.record.id, policyId }, expectedSelection)
     return { repoId, ref: head.body.ref, updateId: head.record.id, stored, fetched, posts, gaps, limitsHit, nextSince, cursorReplay }
   } catch (error) {
-    if (error && typeof error === 'object') error.updateId ??= head.record.id
+    if (error && typeof error === 'object') {
+      error.updateId ??= head.record.id
+      if (error.missing) error.pendingRevision ??= { repoId, ref: head.body.ref, commit: head.body.commit,
+        selectedUpdateId: previous?.updateId ?? null }
+    }
     throw error
   }
 }

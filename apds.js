@@ -12,6 +12,7 @@ let newMessages = false
 let sort = true
 let revision = 0
 let recordReset = 0
+let openEnvelope = an.open
 
 // Entries whose signatures have already been verified, keyed by sig hash.
 // A stored record is immutable under its content hash, so a signature
@@ -116,7 +117,8 @@ apds.ensureOpenLog = () => serialize(async () => {
   if (sort) await rebuildOpenedLog()
 })
 
-apds.start = async (appId, store, privateStore) => {
+apds.start = async (appId, store, privateStore, openSignature = an.open) => {
+  openEnvelope = openSignature
   if (store) db = store
   if (!store && 'indexedDB' in globalThis) {
     try {
@@ -240,7 +242,7 @@ apds.sign = async (data) => {
 apds.open = async (msg) => {
   try {
     if (msg.endsWith('==')) {
-      return await an.open(msg)
+      return await openEnvelope(msg)
     } //else {
       //console.log('NOT A VALID SIGNATURE ' + msg)
     //}
@@ -295,24 +297,30 @@ const extractImagesFromBody = (body) => {
   return hashes
 }
 
-apds.compose = async (content, prev) => {
-  let obj = {}
-  if (prev) { obj = prev }
-
-  const name = await db.get('name')
-  const image = await db.get('image')
+apds.compose = async (content, metadata = {}) => {
+  const fields = { ...metadata }
   const previous = await db.get('previous')
+  if (previous) fields.previous = previous
 
-  if (name) { obj.name = name}
-  if (image) { obj.image = image}
-  if (previous) { obj.previous = previous}
+  for (const field of ['name', 'image']) {
+    const saved = await db.get(field)
+    if (!Object.hasOwn(fields, field) && typeof saved === 'string') fields[field] = saved
+  }
+  if (!Object.hasOwn(fields, 'name') || !Object.hasOwn(fields, 'image')) {
+    const author = await apds.pubkey()
+    const history = author ? [...await apds.query(author)].sort((a, b) => Number(b.ts) - Number(a.ts)) : []
+    for (const row of history) {
+      if (row.author !== author) continue
+      const parsed = await apds.parseYaml(row.text || '')
+      if (!parsed || typeof parsed.type === 'string' && parsed.type.startsWith('git-')) continue
+      for (const field of ['name', 'image']) {
+        if (!Object.hasOwn(fields, field) && typeof parsed[field] === 'string') fields[field] = parsed[field]
+      }
+      if (Object.hasOwn(fields, 'name') && Object.hasOwn(fields, 'image')) break
+    }
+  }
 
-  if (Object.keys(obj).length > 0) { 
-    const yaml = await apds.createYaml(obj, content)
-    return await apds.sign(yaml)
-  } else {
-    return await apds.sign(content)
-  } 
+  return apds.sign(Object.keys(fields).length ? await apds.createYaml(fields, content) : content)
 }
 
 const storeContent = async (data) => {

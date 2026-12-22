@@ -31,21 +31,11 @@ function validateProfile(body) {
   if (body.previous !== null) decodeHash(body.previous, 32)
 }
 
-export function authorProfileFields(profile) {
-  return {
-    ...(typeof profile?.name === 'string' && profile.name.trim() && { name: profile.name }),
-    ...(typeof profile?.image === 'string' && { image: profile.image }),
-    ...(typeof profile?.bio === 'string' && { bio: profile.bio })
-  }
-}
-
-export async function createProfile(identity, name, avatar, previous, bio, image = '') {
-  requireThat(bio === undefined || (typeof bio === 'string' && bio.isWellFormed() && utf8Encode(bio).length <= 1024),
-    'Bio must be at most 1024 UTF-8 bytes')
+export async function createProfile(identity, name, avatar, previous) {
   const body = { anbot: 1, type: 'profile', name, avatar, previous }
   validateProfile(body)
-  return createMessage(identity, { name, image: avatar ? '/#' + avatar.id : image,
-    anbot_avatar: avatar, previous, bio }, '')
+  return createMessage(identity, { name, image: avatar ? '/#' + avatar.id : '',
+    anbot_avatar: avatar, previous }, '')
 }
 
 export function profileMessage(message, parsed) {
@@ -54,7 +44,7 @@ export function profileMessage(message, parsed) {
     validateAvatar(avatar)
     requireThat(parsed.image === '/#' + avatar.id, 'Avatar does not match profile image')
   }
-  return { ...message, type: 'profile', name: typeof parsed.name === 'string' ? parsed.name : '',
+  return { ...message, type: 'profile', name: typeof parsed.name === 'string' ? parsed.name : undefined,
     image: typeof parsed.image === 'string' ? parsed.image : undefined, avatar,
     bio: typeof parsed.bio === 'string' ? parsed.bio : undefined }
 }

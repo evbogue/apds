@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createGitGossip } from '../lib/git-gossip.mjs'
@@ -49,4 +49,35 @@ test('a stalled Git scan does not prevent image discovery', async t => {
   void gossip.scan(new Set([{ readyState: 1 }]))
   await gossip.scanImages(new Set())
   assert.equal(gossip.imageStatus().pending, 1)
+})
+
+test('signed audio attachments use the shared AndFS block queue', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-attachment-queue-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const data = Buffer.from('OggS fixture')
+  const hash = bytes => createHash('sha256').update(bytes).digest('base64url')
+  const chunk = hash(data)
+  const manifest = Buffer.from(JSON.stringify({ andfs: 1, chunkSize: 256 * 1024, size: data.length, chunks: [chunk] }))
+  const id = hash(manifest)
+  const author = Buffer.alloc(32).toString('base64')
+  const apds = {
+    ensureOpenLog: async () => {},
+    query: async () => [{ hash: 'attachment', author, text: 'fixture' }],
+    parseYaml: async () => ({ andfs: id, mime: 'audio/ogg', media_size: data.length })
+  }
+  const blocks = openAndfsBlocks(dir)
+  let saved
+  const gossip = createGitGossip({ apds, blocks, repositories: [],
+    media: async request => { saved = await request.json(); return new Response(null, { status: 201 }) },
+    imageJobs: openDirectoryStore(join(dir, 'metadata-jobs')) })
+  await gossip.scanImages([])
+  assert.deepEqual(await readdir(join(dir, 'block-queue')), [id])
+  const peer = { readyState: 1, send(frame) {
+    const requested = Buffer.from(frame).toString('ascii', 6, 49)
+    const bytes = new Map([[id, manifest], [chunk, data]]).get(requested)
+    queueMicrotask(() => void gossip.receive(Buffer.concat([Buffer.from('AFS1BK' + requested), bytes]), peer))
+  } }
+  await gossip.scanImages([peer])
+  assert.deepEqual(saved, { andfs: id, author, mime: 'audio/ogg', media_size: data.length })
+  assert.deepEqual(await readdir(join(dir, 'block-queue')), [])
 })

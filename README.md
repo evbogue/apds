@@ -4,6 +4,21 @@ A personal data server (pds) for ANProto https://anproto.com/
 
 Try it at https://apds.anproto.com/ 
 
+## Quick start: run a full APDS node
+
+With Node.js 22+, npm, and Git:
+
+```sh
+git clone https://anproto.com/git/ED1ltVKDC7TuRI-AW32V24gOIWuQ8_gVEa_KHHe3Jsg.git apds &&
+sh apds/bootstrap/full-node.sh
+```
+
+Already cloned? Run `sh bootstrap/full-node.sh` from the checkout. No existing
+PDS or account is required. The script installs locked dependencies, starts
+APDS at `http://127.0.0.1:9000`, and connects to `wss://apds.anproto.com`.
+See the [bootstrap guide](bootstrap/README.md) for storage, offline startup,
+and serving Git clones from local data.
+
 ---
 MIT
 
@@ -19,6 +34,12 @@ You can also run `node cli/apds.mjs` directly from this checkout.
 
 Reuse your existing identity directory and relay configuration. See the
 [CLI guide](cli/README.md) for Git, publishing, and replication examples.
+For new signed social posts and replies, repeat the author's current display
+`name` and avatar `image` reference when known. APDS relays and retries keep
+the original signed bytes.
+
+See the [record verification and feed polling work order](RECORD_VERIFICATION_WORK_ORDER.md)
+for the shared verifier and benchmark handoff.
 
 ## Relay runtime support
 
@@ -110,17 +131,54 @@ It shares the relay listener and uses a separate path from social gossip.
 Expose WebSocket upgrades for this path to peers that should be able to
 discover and fetch the repositories stored by the relay.
 
-Set `APDS_GIT_REPOS` to the comma-separated repository IDs this APDS should
-keep available through ordinary gossip connections. When APDS receives an
-update signed by one of those repositories' publishers, it requests the
-manifest and missing AndFS blocks from its connected peers and verifies the
-blocks before saving them in APDS. Incomplete transfers are retried. Node
-relays can supply blocks they already have even when their own watch list is
-empty. The log and storage stay in APDS. ANBot verifies and selects the Git
-ref separately.
+Node APDS peers discover signed Git repositories and recover authorized
+updates over ordinary gossip without per-repository configuration. When a
+peer receives an update, it requests the manifest and missing AndFS blocks
+from its connected peers and verifies the blocks before saving them in APDS.
+Admitted Git transfers are persisted in the relay data directory. After restart the relay requests missing blocks from connected peers and reuses verified blocks already on disk. Set `APDS_GIT_REPOS` only when a relay
+should restrict its recovery work to selected repository IDs. The log and
+storage stay in APDS. ANBot verifies and selects the Git ref separately.
 
+A Node publisher with `APDS_PEER` remembers the ID of the last locally
+submitted signed update for each repository, ref and author in `git-outgoing`.
+When that connection opens it sends the saved content and signature again.
+The receiver requests the bytes it lacks on the regular gossip connection.
+No new signed update or social announcement is generated. This is a
+reconnect mechanism, not a receipt for remote storage.
+
+For enrolled clone repositories the reader passes the authorized bundle
+plan to the shared scheduler when preparation encounters missing bytes.
+Two workers pull current chunks independently of historical scans, rotate
+between stalled repositories, and reuse verified data after a restart.
+A peer with the requested blocks still needs to be online.
+
+Run `node --test test/git-offline-gossip.mjs` to exercise offline publication,
+a publisher restart, a backlog, a withheld chunk and a clone after disconnect.
 Run `sh test/git-gossip.sh` to verify a new signed update triggers block replication
 over a normal APDS gossip connection.
+
+### Public Git clones from local APDS
+
+Set `APDS_SERVE_GIT_CLONES=1` and list the full public repository IDs in
+`APDS_GIT_REPOS` on one Node relay. Route only the read-only smart HTTP
+endpoints for `/git/<repo-hash>.git` to that relay, preserving the query string
+and the `Git-Protocol` header. The URL identifies the repository by its full
+base64url hash; no repository slug or separate port is needed.
+
+The relay replicates signed updates and missing bundle blobs in the background.
+A single serialized job prepares and verifies local bare Git repositories.
+Clone and fetch only use those prepared copies; they never contact upstream.
+A new repository returns 503 until ready; a newer incomplete update with the
+same writer policy leaves the previous complete tip available. Conflicting tips
+return 409. The same prepared snapshots serve loopback GET and HEAD requests to
+`/api/git/<repo-hash>/<view>` and `/git/<repo-hash>/raw/<path>`. Route app
+reads to this relay. No extra reader or sync timer is needed for each repository.
+A signed revision waiting for blocks returns 409 pending. Keep the dedicated
+bootstrap reader for APDS and leave authenticated writes on the writer.
+The opt-in clone gateway does not accept pushes.
+
+Run `node --test test/local-git-clones.mjs` for real clones and fetches against
+two repo hashes, including a missing bundle manifest and an offline restart.
 
 ### Node application storage
 

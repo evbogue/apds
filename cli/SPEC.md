@@ -91,6 +91,68 @@ repository served at the clone URL. Its `ref` must start with `refs/heads/`
 and pass Git branch-ref validation. Reject duplicate member names in record
 containers. JSON content is rejected: readers accept only Wiredove messages.
 
+## Incremental Git bundles (P1, pre-rollout)
+
+Existing `andfs-v1` descriptors are full checkpoints. They contain no
+prerequisites and need no earlier Git payload, even if they have a signed
+`previous` update. Their hashes and signed records are unchanged.
+
+An incremental Git bundle uses this descriptor inside its signed `git-update`:
+
+```yaml
+bundle:
+  format: andfs-git-increment-v1
+  id: <AndFS manifest hash>
+  baseCommit: <one 40-character SHA-1 prerequisite>
+previous: <exact predecessor git-update record ID>
+```
+
+The signed repository ID, full ref, predecessor record ID, new commit and
+bundle descriptor bind the manifest to one transition. AndFS remains unchanged:
+the manifest hashes the exact Git bundle bytes and describes their chunks.
+No separately mutable base hint is accepted. A reader must independently
+authorize the signed predecessor in the same repository and ref, and its commit
+must exactly equal `baseCommit`. The Git bundle must advertise only the signed
+tip/ref and declare exactly one prerequisite, equal to `baseCommit`. A root,
+conflict resolution or proposal acceptance must continue using a full bundle.
+
+For a cold read, walk the signed predecessor links to the closest full
+checkpoint, rejecting cycles or more than 32 consecutive incremental updates.
+Keep the signed history independently available for authorization, even when
+older Git payloads can be skipped. An incremental writer starts a full
+checkpoint before emitting a 33rd increment, or sooner if the next candidate
+would make cumulative incremental bundle bytes reach the serialized bytes of
+the last verified checkpoint. The budget excludes indexes and transport
+framing. The writer uses a full bundle when it cannot establish the byte budget
+or Git declares prerequisites other than the exact signed predecessor. Import
+the checkpoint and increments in order into a staged repository, checking exact prerequisites and advertised
+heads, fast-forward ancestry, and object connectivity. A failed import or
+authorization check must not advance an existing served ref.
+
+Writers produce full bundles by default. Use `apds publish --incremental`
+to enable incremental writes for that publication. Omitting the flag on the
+next advance writes a full checkpoint. Node CLI pull selects incremental tips
+through the Git materialization verifier. Block-only readers use full
+checkpoints. Browser clients can request
+`GET /api/git/<repository>/bundle?rev=update:<signed-update-id>` from a Git
+serving replica. The replica resolves the signed update in its verified branch
+history and exports a complete Git bundle with HEAD and the signed ref at the
+requested commit.
+
+With `--peer`, the publisher sends the signed dependency records and the
+required payloads. The receiving relay stages the requested update using the
+same materializer as the Git reader and replies with its exact repository,
+update ID, ref, and commit. The publisher requires those values to match the
+signed update. For mixed histories, the payload transfer begins at the most
+recent checkpoint while all signed authorization records remain available.
+Peers that return only block completeness cannot acknowledge an exact publish.
+
+If transfer or confirmation fails after the local update was stored, retry the
+same record with `apds publish --data DIR --retry-update ID --peer WS_URL`.
+The retry requires the locally selected update and reuses its original signed
+record and blocks. It does not create a revision. A serving Git reader keeps
+its last verified ref while an incomplete newer update is pending.
+
 ## AndFS bundle storage
 
 Split the bundle into consecutive 262,144-byte chunks. Only the final chunk may
@@ -157,7 +219,11 @@ UTF-8 bytes. JSON content is rejected: readers accept only Wiredove messages. Th
 Wiredove `previous` value links to the preceding signature ID by the same
 author across posts and profiles. Roots omit `previous`. Replies use
 `reply` for the parent signature ID and `replyto` for the parent author.
-These links use canonical padded Base64.
+These links use canonical padded Base64. When known, a publisher repeats the
+author's current display `name` and avatar `image` reference in each new
+post, reply, and edit so readers can render attribution from the signed message.
+These fields are optional. Preserve an explicit avatar removal and preserve
+the exact signed bytes when replicating or retrying an existing record.
 
 The Wiredove HTTP view of `GET /gossip/poll` uses an explicit numeric
 `since` and returns `{messages, nextSince}`. The flat list carries exact

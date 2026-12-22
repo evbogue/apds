@@ -110,6 +110,7 @@ export async function pullFromPeer(root, url, replication = {}) {
     resumeCursor,
     follows,
     listHeldPosts: () => listVerifiedPosts(root),
+    verifyIncrementalBundles: true,
     async verifyBundle(update) {
       await verifySelection(root, { repoId: update.repoId, ref: update.body.ref, updateId: update.id })
     }
@@ -118,7 +119,8 @@ export async function pullFromPeer(root, url, replication = {}) {
     recordAttempt({ ok: true, ...result })
     return result
   } catch (error) {
-    recordAttempt({ ok: false, error: error.message, updateId: error.updateId ?? null, bundleId: error.bundleId ?? null })
+    recordAttempt({ ok: false, error: error.message, updateId: error.updateId ?? null, bundleId: error.bundleId ?? null,
+      pendingRevision: error.pendingRevision, missing: error.missing })
     throw error
   }
 }

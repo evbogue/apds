@@ -93,8 +93,9 @@ export function createFsStore(root) {
     putRecord: (id, bytes) => apdsStore().putRecord(id, bytes),
     getBlock: (hash, maxSize) => apdsStore().getBlock(hash, maxSize),
     putBlock: (hash, bytes) => apdsStore().putBlock(hash, bytes),
+    enqueueBlock: hash => apdsStore().enqueueBlock(hash),
     async getPost(id) {
-      const bytes = await apdsStore().getPublicRecord(id)
+      const bytes = await apdsStore().getRecord(id)
       if (!bytes || isGitRecordType(await peekRecordType(parseJson(bytes).content))) return undefined
       return bytes
     },
@@ -105,11 +106,18 @@ export function createFsStore(root) {
       return apdsStore().publishPublicRecord(record)
     },
     publicRecords: () => apdsStore().publicRecords(),
+    gitRecords: repo => apdsStore().gitRecords(repo),
     async getSelection() {
       const bytes = readOptional(join(root, 'selected.json'))
       return bytes && parseJson(bytes)
     },
-    async putSelection(selection) {
+    async putSelection(selection, expected) {
+      if (expected !== undefined) {
+        const bytes = readOptional(join(root, 'selected.json'))
+        const current = bytes && parseJson(bytes)
+        requireThat(current?.updateId === expected?.updateId && current?.policyId === expected?.policyId,
+          'Selection changed while syncing. Retry.')
+      }
       persist(root, 'selected.json', JSON.stringify(selection), true)
     }
   }
@@ -195,7 +203,8 @@ export function recordSyncAttempt(root, outcome) {
       at: now,
       error: String(outcome.error?.message ?? outcome.error ?? 'Sync failed'),
       updateId: outcome.updateId ?? null,
-      bundleId: outcome.bundleId ?? null
+      bundleId: outcome.bundleId ?? null,
+      pendingRevision: outcome.pendingRevision, missing: outcome.missing
     }
   }
   persist(root, 'sync-status.json', JSON.stringify(status), true)
@@ -208,8 +217,8 @@ export async function writeGitRecord(root, identity, fields, body = '', profile)
   return record.id
 }
 
-export async function readGitRecord(root, author, id) {
-  const bytes = await createFsStore(root).getRecord(id)
+export async function readGitRecord(root, author, id, store = createFsStore(root)) {
+  const bytes = await store.getRecord(id)
   requireThat(bytes, 'Invalid record')
   const record = parseJson(bytes)
   requireThat(record?.id === id, 'Invalid record')
@@ -219,8 +228,8 @@ export async function readGitRecord(root, author, id) {
 // The author claimed by a stored record, without verifying it. Serving
 // uses this to find the repository's publisher key, then verifies the
 // record against that key; signing still uses the local identity.
-export async function readRecordAuthor(root, id) {
-  const bytes = await createFsStore(root).getRecord(id)
+export async function readRecordAuthor(root, id, store = createFsStore(root)) {
+  const bytes = await store.getRecord(id)
   requireThat(bytes, 'Invalid record')
   return recordAuthor(parseJson(bytes))
 }
@@ -228,25 +237,15 @@ export async function readRecordAuthor(root, id) {
 // Enumerate the selected signed Git history from APDS.
 export async function listVerifiedRecords(root) {
   const store = createFsStore(root)
-  const selection = await store.getSelection()
-  if (!selection) return []
-  const records = new Map()
-  const read = async id => {
-    requireThat(!records.has(id), 'Cyclic or duplicate Git record')
-    const bytes = await store.getRecord(id)
-    requireThat(bytes, 'Missing APDS Git record: ' + id)
-    const record = parseJson(bytes)
-    const { timestamp, body } = await verifyGitRecord(record, recordAuthor(record))
-    records.set(id, { record, timestamp, body })
-    return body
+  const records = []
+  for await (const record of store.publicRecords()) {
+    if (!isGitRecordType(await peekRecordType(record.content))) continue
+    try {
+      const { timestamp, body } = await verifyGitRecord(record, recordAuthor(record))
+      records.push({ record, timestamp, body })
+    } catch { /* A public inventory can contain unrelated or malformed records. */ }
   }
-  await read(selection.repoId)
-  for (let id = selection.updateId; id != null;) {
-    const update = await read(id)
-    if (update.pushId) await read(update.pushId)
-    id = update.previous
-  }
-  return [...records.values()]
+  return records
 }
 
 // Every stored post that verifies, with its signer-asserted payload
@@ -266,8 +265,7 @@ export async function listVerifiedPosts(root, author) {
   return verified
 }
 
-function bundleFileSystem(root) {
-  const store = createFsStore(root)
+function bundleFileSystem(store) {
   return createAndFS({
     store: {
       get: id => store.getBlock(id, MAX_MANIFEST),
@@ -278,14 +276,14 @@ function bundleFileSystem(root) {
 
 export async function storeBundle(root, path) {
   const input = Readable.toWeb(createReadStream(path))
-  const { manifestHash } = await bundleFileSystem(root).add(input)
+  const { manifestHash } = await bundleFileSystem(createFsStore(root)).add(input)
   return manifestHash
 }
 
-export async function recoverBundle(root, id, path) {
+export async function recoverBundle(root, id, path, store = createFsStore(root)) {
   const file = await open(path, 'wx', 0o600)
   try {
-    await pipeline(bundleFileSystem(root).read(id), file.createWriteStream())
+    await pipeline(bundleFileSystem(store).read(id), file.createWriteStream())
   } catch (error) {
     await file.close()
     await unlink(path)

@@ -42,7 +42,7 @@ async function launch(t, runtime, env) {
     const publicKey = output.match(/pubkey: (\S+)/)?.[1]
     return port && publicKey && { port, publicKey }
   }, `${runtime} did not start`)
-  return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}`, publicKey, stop, connected: () => output.includes('CONNECTED!') }
+  return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}`, publicKey, stop, logs: () => output, connected: () => output.includes('CONNECTED!') }
 }
 
 async function record(keypair, label) {
@@ -139,11 +139,14 @@ test('Node relay retries a peer that is offline at startup', { timeout: 15000 },
     ...env, APDS_DATA_DIR: join(directory, 'dialer'), APDS_PORT: '0',
     APDS_PEER: `ws://127.0.0.1:${port}`
   })
-  await delay(300)
+  await waitFor(() => dialer.logs().includes('Retrying in 1s'), 'missing retry diagnostic')
+  assert.match(dialer.logs(), /WebSocket handshake failed for ws:\/\/127\.0\.0\.1:/)
+  assert.equal(dialer.connected(), false)
   const listener = await launch(t, 'node', {
     ...env, APDS_DATA_DIR: join(directory, 'listener'), APDS_PORT: String(port), APDS_PEER: ''
   })
   await waitFor(() => listener.connected() && dialer.connected(), 'peer did not reconnect')
+  assert.match(dialer.logs(), /CONNECTED! upstream peer/)
   const item = await record(await an.gen(), 'signed after reconnect')
   await publish(listener, item.body, item.signature)
   await verify(dialer, item)
@@ -220,6 +223,38 @@ test('head discovery returns one latest signed record per author without history
 })
 
 
+test('fresh node replicates heads and previous chains from its peer', { timeout: 30000 }, async t => {
+  const sourceDir = await mkdtemp(join(tmpdir(), 'apds-replicate-source-'))
+  const freshDir = await mkdtemp(join(tmpdir(), 'apds-replicate-fresh-'))
+  t.after(() => rm(sourceDir, { recursive: true, force: true }))
+  t.after(() => rm(freshDir, { recursive: true, force: true }))
+  const source = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: sourceDir, APDS_PEER: '', APDS_GIT_REPOS: '' })
+  const a = await an.gen()
+  const b = await an.gen()
+  async function signed(key, content, timestamp) {
+    const message = new TextEncoder().encode(String(timestamp) + await an.hash(content))
+    const signature = key.slice(0, 44) + encode(nacl.sign(message, decode(key.slice(44))))
+    return { content, signature, id: await an.hash(signature) }
+  }
+  const old = await signed(a, '---\nname: A\n---\nolder post', 1700000000000)
+  const latest = await signed(a, `---\nname: A\nprevious: ${old.id}\n---\nlatest post`, 1700000000001)
+  const other = await signed(b, '---\nname: B\n---\nother author', 1700000000002)
+  for (const item of [old, latest, other]) await publish(source, item.content, item.signature)
+  // Posts predate the fresh node: push-only peering would never deliver
+  // them, so this passes only if heads replication walks the chain.
+  const fresh = await launch(t, 'node', { ...process.env, APDS_HOST: '127.0.0.1', APDS_PORT: '0', APDS_DATA_DIR: freshDir, APDS_PEER: source.ws, APDS_GIT_REPOS: '' })
+  await waitFor(async () => {
+    const { messages } = await (await fetch(fresh.http + '/gossip/poll?since=0')).json()
+    return [old, latest, other].every(item =>
+      messages.includes(item.signature) && messages.includes(item.content))
+  }, 'fresh node did not replicate heads')
+  const { heads } = await (await fetch(fresh.http + '/gossip/heads')).json()
+  assert.deepEqual(new Set(heads.map(head => head.id)), new Set([latest.id, other.id]))
+  await fresh.stop()
+  await source.stop()
+})
+
+
 test('Node relay shuts down cleanly with peering disabled', { timeout: 10000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), 'apds-shutdown-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -231,6 +266,7 @@ test('Node relay shuts down cleanly with peering disabled', { timeout: 10000 }, 
   child.stdout.on('data', text => { output += text })
   child.stderr.on('data', text => { output += text })
   await waitFor(() => output.includes('APDS Node listening'), 'relay did not start')
+  await waitFor(() => output.includes('[peer] Offline mode'), 'missing offline status')
   const exit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })))
   child.kill('SIGTERM')
   assert.deepEqual(await exit, { code: 0, signal: null }, output)

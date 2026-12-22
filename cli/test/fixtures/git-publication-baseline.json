@@ -1,0 +1,1200 @@
+{
+  "seed": "anproto-git-p1-fixture-v1",
+  "fixtureSha256": "0a140e50c048671790cb5169307dd6526a62d23b63dd551b5228eb2d353192fb",
+  "fixtureBytes": 33554432,
+  "versions": {
+    "apds": "dde6bcecc32abe2a0b376e61914d458e280cbef6",
+    "ssbc": "123e0c788c1101c4734daf9fefb0892443783065",
+    "git": "git version 2.50.1 (Apple Git-155)",
+    "node": "v25.9.0"
+  },
+  "commands": [
+    [
+      "git",
+      "init",
+      "-q",
+      "-b",
+      "main",
+      "--object-format=sha1",
+      "$SCRATCH/source"
+    ],
+    [
+      "node",
+      "$APDS/serve-node.mjs"
+    ],
+    [
+      "node",
+      "$APDS/serve-node.mjs"
+    ],
+    [
+      "node",
+      "$SSBC/bin.js",
+      "start",
+      "--path",
+      "$SCRATCH/ssb",
+      "--host=127.0.0.1",
+      "--port=55266",
+      "--ws.port=55267",
+      "--decent.host=127.0.0.1",
+      "--decent.port=55268",
+      "--ssbski.port=0",
+      "--ssbpro.port=0",
+      "--decent2.port=0"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$SSBC/bin.js",
+      "git.create",
+      "{\"name\":\"p1-fixture\"}",
+      "--",
+      "--path",
+      "$SCRATCH/ssb",
+      "--host=127.0.0.1",
+      "--port=55266"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 0"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "clone",
+      "FNVEjSnOZOhsQW0kz9cSAzrre096zcvNcKrY3C5FZq4",
+      "$SCRATCH/apds-initial",
+      "--data",
+      "$SCRATCH/initial-reader",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/apds-initial",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "git",
+      "clone",
+      "--branch",
+      "main",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "$SCRATCH/ssb-initial"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/ssb-initial",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 1"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^b23cf993d8287045bf4cfe863a01541268810448"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 2"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^61366a4e03ef13de71b2feb99096323560bfdae5"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 3"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^73a0301858de3978657f53e717b4993a18b6b340"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 4"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^3b94953b94fb77755b0b590525f6efe3a435a3eb"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 5"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^f474c87c014eea46ed64be7c1065060c64c0c1f5"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 6"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^59a2b5fce8207ba15a4e700ccb0f66dfb76cc34f"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 7"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^2f73007113d91c76135e0393fd22f6fe1261ac69"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 8"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^5f670c86139e7f290dffdc24c257a47468ad649d"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 9"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^b0511bbe623e0d421d7971d40adf3b43a5064e49"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "add",
+      "opaque.bin",
+      "note.txt"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "commit",
+      "-q",
+      "-m",
+      "fixture 10"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "publish",
+      "--data",
+      "$SCRATCH/identity",
+      "--source",
+      "$SCRATCH/source",
+      "--branch",
+      "main",
+      "--name",
+      "p1-fixture",
+      "--peer",
+      "ws://127.0.0.1:55265"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "-c",
+      "http.postBuffer=67108864",
+      "push",
+      "--no-thin",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "refs/heads/main:refs/heads/main"
+    ],
+    [
+      "git",
+      "index-pack",
+      "-o",
+      "$SCRATCH/received.idx",
+      "$SCRATCH/received.pack"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/source",
+      "bundle",
+      "create",
+      "$SCRATCH/candidate.bundle",
+      "refs/heads/main",
+      "^da2a3618d5935d3287fd9e1468bc238731c94592"
+    ],
+    [
+      "/opt/homebrew/Cellar/node/25.9.0_1/bin/node",
+      "$APDS/cli/apds.mjs",
+      "clone",
+      "FNVEjSnOZOhsQW0kz9cSAzrre096zcvNcKrY3C5FZq4",
+      "$SCRATCH/apds-final",
+      "--data",
+      "$SCRATCH/final-reader",
+      "--peer",
+      "ws://127.0.0.1:55260"
+    ],
+    [
+      "git",
+      "clone",
+      "--branch",
+      "main",
+      "http://127.0.0.1:55282/git/%25cfGKC9WWXtVn1YfCLmvzxFyv6wO%2BMgvxsXJo7M74%2BqA%3D.sha256",
+      "$SCRATCH/ssb-final"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/apds-final",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/apds-final",
+      "fsck",
+      "--full"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/ssb-final",
+      "rev-parse",
+      "HEAD"
+    ],
+    [
+      "git",
+      "-C",
+      "$SCRATCH/ssb-final",
+      "fsck",
+      "--full"
+    ]
+  ],
+  "rows": [
+    {
+      "phase": "initial",
+      "step": 0,
+      "commit": "b23cf993d8287045bf4cfe863a01541268810448",
+      "apds": {
+        "gitPayloadBytes": 33564940,
+        "bundleBytes": 33565014,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 949,
+        "replicaNewBlockBytes": 33571005,
+        "wire": {
+          "sent": 33580694,
+          "received": 13157
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 33564940,
+        "storedIndexBytes": 1184,
+        "pushWire": {
+          "sent": 33565616,
+          "received": 729
+        }
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 1,
+      "commit": "61366a4e03ef13de71b2feb99096323560bfdae5",
+      "apds": {
+        "gitPayloadBytes": 33565193,
+        "bundleBytes": 33565267,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33571258,
+        "wire": {
+          "sent": 33581581,
+          "received": 19254
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 285,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 956,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 411,
+        "gitPayloadBytes": 285
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 2,
+      "commit": "73a0301858de3978657f53e717b4993a18b6b340",
+      "apds": {
+        "gitPayloadBytes": 33565447,
+        "bundleBytes": 33565521,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33571512,
+        "wire": {
+          "sent": 33582469,
+          "received": 25351
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 286,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 957,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 412,
+        "gitPayloadBytes": 286
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 3,
+      "commit": "3b94953b94fb77755b0b590525f6efe3a435a3eb",
+      "apds": {
+        "gitPayloadBytes": 33565700,
+        "bundleBytes": 33565774,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33571765,
+        "wire": {
+          "sent": 33583356,
+          "received": 31448
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 285,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 956,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 411,
+        "gitPayloadBytes": 285
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 4,
+      "commit": "f474c87c014eea46ed64be7c1065060c64c0c1f5",
+      "apds": {
+        "gitPayloadBytes": 33565954,
+        "bundleBytes": 33566028,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33572019,
+        "wire": {
+          "sent": 33584244,
+          "received": 37545
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 286,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 957,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 412,
+        "gitPayloadBytes": 286
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 5,
+      "commit": "59a2b5fce8207ba15a4e700ccb0f66dfb76cc34f",
+      "apds": {
+        "gitPayloadBytes": 33566209,
+        "bundleBytes": 33566283,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33572274,
+        "wire": {
+          "sent": 33585133,
+          "received": 43642
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 287,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 958,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 413,
+        "gitPayloadBytes": 287
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 6,
+      "commit": "2f73007113d91c76135e0393fd22f6fe1261ac69",
+      "apds": {
+        "gitPayloadBytes": 33566463,
+        "bundleBytes": 33566537,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33572528,
+        "wire": {
+          "sent": 33586021,
+          "received": 49739
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 286,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 957,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 412,
+        "gitPayloadBytes": 286
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 7,
+      "commit": "5f670c86139e7f290dffdc24c257a47468ad649d",
+      "apds": {
+        "gitPayloadBytes": 33566717,
+        "bundleBytes": 33566791,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 635,
+        "replicaNewBlockBytes": 33572782,
+        "wire": {
+          "sent": 33586911,
+          "received": 55837
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 286,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 957,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 412,
+        "gitPayloadBytes": 286
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 8,
+      "commit": "b0511bbe623e0d421d7971d40adf3b43a5064e49",
+      "apds": {
+        "gitPayloadBytes": 33566970,
+        "bundleBytes": 33567044,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33573035,
+        "wire": {
+          "sent": 33587798,
+          "received": 61935
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 285,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 956,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 411,
+        "gitPayloadBytes": 285
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 9,
+      "commit": "da2a3618d5935d3287fd9e1468bc238731c94592",
+      "apds": {
+        "gitPayloadBytes": 33567224,
+        "bundleBytes": 33567298,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33573289,
+        "wire": {
+          "sent": 33588686,
+          "received": 68032
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 286,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 957,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 412,
+        "gitPayloadBytes": 286
+      }
+    },
+    {
+      "phase": "warm",
+      "step": 10,
+      "commit": "418360689b86891371a740c455b2c2b60ff10e55",
+      "apds": {
+        "gitPayloadBytes": 33567480,
+        "bundleBytes": 33567554,
+        "manifestBytes": 5991,
+        "indexBytesOnWire": 0,
+        "signedRecordBytes": 633,
+        "replicaNewBlockBytes": 33573545,
+        "wire": {
+          "sent": 33589576,
+          "received": 74135
+        }
+      },
+      "gitSSB": {
+        "gitPayloadBytes": 288,
+        "storedIndexBytes": 1156,
+        "pushWire": {
+          "sent": 959,
+          "received": 783
+        }
+      },
+      "localIncrementalCandidate": {
+        "bundleBytes": 414,
+        "gitPayloadBytes": 288
+      }
+    }
+  ],
+  "initialCloneWire": {
+    "apds": {
+      "sent": 91783,
+      "received": 100819171
+    },
+    "gitSSB": {
+      "sent": 685,
+      "received": 33603891
+    }
+  },
+  "warmGitBytes": {
+    "apds": 335663357,
+    "gitSSB": 2860,
+    "localIncrementalCandidate": 2860
+  },
+  "notes": [
+    "Wire counters count loopback TCP payload in each direction, including protocol overhead, excluding IP/TCP headers.",
+    "APDS publishing measures transfer to a distinct confirmed replica. Git-SSB publishing measures push to the receiving sbot; SSB-to-SSB replication is not measured.",
+    "The candidate is a local Git bundle measurement only. It does not implement incremental APDS transfer, checkpoint, or retry behavior."
+  ]
+}
