@@ -17,8 +17,7 @@ const handle = async (ws) => {
       }, 100)
     } else {
       try {
-        await apds.make(m.data) 
-        await apds.add(m.data)
+        await apds.ingest(m.data)
       } catch (err) { console.log(err)}
     }
     sockets.forEach(s => s.send(m.data))

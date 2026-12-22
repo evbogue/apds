@@ -44,8 +44,25 @@ export async function gossip(origin, value) {
   return messages
 }
 
-export async function sendWiredove(origin, record) {
-  await verifyWiredoveRecord(record)
+export async function sendWiredove(origin, record, beforeSubmit) {
+  const post = await verifyWiredoveRecord(record)
+  if (post.media?.length) {
+    requireThat(beforeSubmit, 'Upload the referenced attachments before submitting')
+    await beforeSubmit(post)
+  }
+  const response = await fetch(new URL('/api/application', origin), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(record), redirect: 'error', signal: AbortSignal.timeout(15000)
+  })
+  if (response.ok) {
+    const receipt = await response.json()
+    requireThat(receipt.id === record.id && receipt.saved === true, 'APDS did not confirm the exact record')
+    return
+  }
+  // Older gossip-only relays still accept text records.
+  requireThat(!post.media?.length && [404, 405].includes(response.status),
+    `APDS post submission failed (HTTP ${response.status})`)
+  await response.body?.cancel()
   await gossip(origin, record.content)
   await gossip(origin, record.signature)
   requireThat((await gossip(origin, record.id)).includes(record.signature),

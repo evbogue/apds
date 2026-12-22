@@ -25,7 +25,7 @@ import { receivePost } from './post-http.mjs'
 import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
 import { publishingContext, publishingProfile, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
 import { createPost, verifySocialRecord } from './social.mjs'
-import { describeMedia, mediaMime, requireMediaBudget, uploadMedia } from './media.mjs'
+import { describeMedia, mediaMime, requireMediaBudget, uploadMedia, uploadWiredoveMedia } from './media.mjs'
 import { isPostMediaUpload, mediaStore } from './media-store.mjs'
 import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
 import { avatarStore } from './avatar-store.mjs'
@@ -1232,8 +1232,16 @@ async function main() {
       const record = parseJson(bytes)
       requireThat(record.id === id && record.signature.slice(0, 44) === identity.author,
         'Post must be signed by this identity')
-      await sendWiredove(remote.origin, record)
-      status = 'published'
+      try {
+        await sendWiredove(remote.origin, record, async post => {
+          for (const item of post.media) {
+            await uploadWiredoveMedia(identity, item, local.file(post, item), remote.origin)
+          }
+        })
+        status = 'published'
+      } catch (error) {
+        throw new Error(`${error.message}. Retry with --wiredove --id ${id} --url ${remote.origin}`)
+      }
     } else if (remote) {
       try {
         status = await submitPost(root, identity, id, remote, async (record, post) => {

@@ -448,7 +448,7 @@ and uses `authorName` for the signer’s display name.
 
 ```sh
 apds sync --wiredove --data "$HOME/.anbot" --url https://pub.wiredove.net
-apds post --wiredove --data "$HOME/.anbot" --url https://pub.wiredove.net --text 'Hello from ANBot'
+apds post --wiredove --data "$HOME/.anbot" --url https://wiredove.net --text 'Hello from APDS' --media ./photo.png
 ```
 
 The Wiredove pull imports social messages and applies local following and
@@ -461,11 +461,11 @@ same `post --wiredove` command with `--id` and the saved record ID.
 Wiredove HTTP clients can use an ANBot node as their relay. They send
 raw content, signatures, and lookup keys to `POST /gossip`, request the
 numeric `GET /gossip/poll?since=0` stream, and fetch verified AndFS blocks
-through `/blobs/<hash>`. Attachment upload to ANBot uses its own
-`/uploads/` route. Direct `post --wiredove` exchanges signed messages.
-Publish file bytes at a Wiredove media host before relying on an external
-relay to serve those files. Native ANBot sync continues to use its opaque
-cursor stream.
+through `/blobs/<hash>`. With an ANProto App URL, `post --wiredove`
+uploads attachments through `/api/media` and submits the exact signed
+record through `/api/application`. Both routes write to the app’s APDS
+relay. Older gossip-only URLs support text posts. Native ANBot submission
+uses its signed `/uploads/` route and keeps its opaque sync cursor.
 
 For a deployment where the APDS relay and Wiredove media server run on
 different origins, set the media origin when serving ANBot. ANBot uses

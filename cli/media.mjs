@@ -1,4 +1,4 @@
-import { base64Encode, blockId, chunkSize, createManifest, decodeHash,
+import { base64Encode, blockId, chunkSize, createContentRecord, createManifest, decodeHash,
   recordPath, requireThat, utf8Encode } from './core.mjs'
 import { createUploadGrant } from './upload-grants.mjs'
 
@@ -95,4 +95,19 @@ export async function uploadMedia(identity, record, item, file, origin) {
     redirect: 'error', signal: AbortSignal.timeout(120000)
   })
   requireThat(response.ok, `Attachment upload failed (HTTP ${response.status})`)
+}
+
+export async function uploadWiredoveMedia(identity, item, file, origin) {
+  const content = JSON.stringify({
+    action: 'andfs-upload-v1', andfs: item.id, mime: item.mime, media_size: item.size
+  })
+  const { signature } = await createContentRecord(identity, content)
+  const response = await fetch(new URL('/api/media', origin), {
+    method: 'POST', headers: { 'X-ANProto-Content': content, 'X-ANProto-Signature': signature },
+    body: file, duplex: 'half', redirect: 'error', signal: AbortSignal.timeout(120000)
+  })
+  requireThat(response.ok, `Attachment upload failed (HTTP ${response.status})`)
+  const saved = await response.json()
+  requireThat(saved.andfs === item.id && saved.mime === item.mime && saved.media_size === item.size,
+    'Upload server did not confirm the expected AndFS attachment')
 }
