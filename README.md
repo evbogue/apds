@@ -106,22 +106,6 @@ Deno.serve(async (req) => (await serveBlob(req)) ?? new Response('not found', { 
   for hosts not using Fetch API Request/Response objects; `basePath`
   defaults to `/blobs` and is configurable.
 
-## Web Push (server)
-
-This server exposes minimal Web Push subscription + notification plumbing:
-
-- `GET /push/vapidPublicKey` returns `{ publicKey }` (base64url) for `pushManager.subscribe({ applicationServerKey })`.
-- `POST /push/subscribe` stores a browser PushSubscription (JSON body).
-- `POST /push/test` triggers a test push to all stored subscriptions.
-
-When a *new* ANProto message is added via WebSocket, the server sends a push with payload `{ type: "latest" }` so the service worker can wake up and fetch `/latest`.
-
-By default it sends `{ type: "anproto", sigs: ["...==", ...] }` (batched + throttled), so the service worker can process specific messages and/or still fetch `/latest` as a fallback.
-
-Notes:
-- The server writes `subscriptions.json` and `vapid.json` locally.
-- Set `VAPID_SUBJECT` (e.g. `mailto:you@example.com` or `https://your.site`) if you don’t want the default.
-
 ### Relay record and blob storage
 
 The relay uses one signed-record commit path for social posts, Git records,
@@ -129,6 +113,20 @@ and envelopes received over legacy gossip. Complete submissions check that
 the body matches the signed digest before storing it. Gossip may deliver the
 signature and body separately. The exact-record inventory serves them once
 both are present.
+
+| Write or peer entry point | Callers |
+| --- | --- |
+| `POST /records` | CLI social and Git storage, ANProto App record gateway |
+| `PUT /andfs/blocks/:hash` | CLI Git and attachment storage, ANProto App media uploads |
+| `POST /andfs/blocks/:hash` | CLI attachment recovery queue |
+| `PUT /andfs/media/:id` | ANProto App media metadata |
+| `POST /gossip` | CLI legacy publishing, historical lookups, and relay catch-up |
+| WebSocket `/` | ANProto App social peering and relay replication |
+| WebSocket `/andfs/peer` | CLI Git transfer and publication |
+
+Historical posts still use the existing record and gossip read routes.
+Both legacy APDS blobs and AndFS blocks remain readable at their original
+`/blobs/` URLs.
 
 The Node relay uses one AndFS block store and fetch queue for Git bundle
 manifests and chunks, image manifests and chunks, and other AndFS attachments.

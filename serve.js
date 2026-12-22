@@ -27,6 +27,7 @@ Deno.serve({
   port: Number(env('APDS_PORT') || 9000)
 }, request => relay.handle(request, () => {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return
+  if (new URL(request.url).pathname !== '/') return new Response('Not found', { status: 404 })
   const { socket, response } = Deno.upgradeWebSocket(request)
   relay.attachSocket(socket)
   return response

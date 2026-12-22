@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { WebSocket } from 'ws'
 import { an } from '../lib/an.js'
 import { encode, decode } from '../lib/base64.js'
 import nacl from '../lib/nacl-fast-es.js'
@@ -103,6 +104,19 @@ for (const [first, second] of [['deno', 'node'], ['node', 'deno']]) {
       await publish(dialer, fromDialer.body, fromDialer.signature)
       await verify(listener, fromDialer)
       for (const relay of [listener, dialer]) {
+        await new Promise((resolve, reject) => {
+          const socket = new WebSocket(relay.ws + '/unused-publisher', { handshakeTimeout: 3000 })
+          socket.once('error', reject)
+          socket.once('open', () => {
+            socket.close()
+            reject(Error('Unknown path accepted a WebSocket upgrade'))
+          })
+          socket.once('unexpected-response', (_request, response) => {
+            response.resume()
+            if (response.statusCode === 404) resolve()
+            else reject(Error('Expected HTTP 404, got ' + response.statusCode))
+          })
+        })
         const preflight = await fetch(relay.http + '/gossip', { method: 'OPTIONS' })
         assert.equal(preflight.status, 204)
         assert.equal(preflight.headers.get('access-control-allow-origin'), '*')

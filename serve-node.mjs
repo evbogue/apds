@@ -135,11 +135,16 @@ const server = createServer(async (incoming, outgoing) => {
 })
 
 server.on('upgrade', (request, socket, head) => {
-  if (new URL(request.url, 'http://relay.invalid').pathname === '/andfs/peer') {
+  const { pathname } = new URL(request.url, 'http://relay.invalid')
+  if (pathname === '/andfs/peer') {
     gitPeers.handleUpgrade(request, socket, head, ws => {
       ws.on('error', error => console.error('[git peer] WebSocket failed', error))
       attachGitPeer(ws, apds, andfsBlocks, relay.publishRecord, APDS_DATA_DIR)
     })
+    return
+  }
+  if (pathname !== '/') {
+    socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
     return
   }
   peers.handleUpgrade(request, socket, head, ws => {
