@@ -45,8 +45,9 @@ const server = createServer(async (request, response) => {
       return
     }
     const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-    const path = normalize(join(root, pathname))
-    if (path !== root && !path.startsWith(root + sep)) {
+    const sharedSync = pathname === '/lib/record-sync.js'
+    const path = sharedSync ? resolve(root, '../lib/record-sync.js') : normalize(join(root, pathname))
+    if (!sharedSync && path !== root && !path.startsWith(root + sep)) {
       response.writeHead(404).end()
       return
     }
