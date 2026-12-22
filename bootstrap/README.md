@@ -36,7 +36,10 @@ defaults; these bootstrap defaults apply only to this script.
 
 `APDS Node listening` means you can use the local relay. Look for
 `CONNECTED! upstream peer` to confirm the upstream WebSocket opened.
-Replication can still be in progress. A failed handshake or a dropped
+Replication can still be in progress. Signed post, image, and Git records
+are discovered through the same complete-record inventory; live gossip
+and block retrieval fill in new records and missing dependencies.
+A failed handshake or a dropped
 connection is logged and retried after one second. In offline mode the
 relay skips upstream connections.
 

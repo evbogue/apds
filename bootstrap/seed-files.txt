@@ -59,6 +59,7 @@ lib/media-metadata.mjs
 lib/nacl-fast-es.js
 lib/partition-store.js
 lib/record-inventory.mjs
+lib/record-sync.js
 lib/record.js
 lib/relay-node-store.mjs
 lib/vb.js
