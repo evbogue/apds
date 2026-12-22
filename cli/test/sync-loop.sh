@@ -52,13 +52,13 @@ await_commit() {
   done
 }
 
-# Poll B's /gossip/poll?since=0 until it contains the given text (or fail).
+# Poll B's /records/sync until it contains the given text (or fail).
 await_feed() {
   attempts=0
-  until curl -fsS "http://127.0.0.1:$portB/gossip/poll?since=0" 2>/dev/null | grep -qF "$1"; do
+  until node ./test/records-fixture.mjs "http://127.0.0.1:$portB" 2>/dev/null | grep -qF "$1"; do
     attempts=$((attempts + 1))
     if [ "$attempts" -ge 40 ]; then
-      printf 'Timed out waiting for %s on B /gossip/poll?since=0\n' "$1" >&2
+      printf 'Timed out waiting for %s on B /records/sync\n' "$1" >&2
       return 1
     fi
     sleep 0.5
@@ -127,7 +127,7 @@ serverA=
 sleep 5
 git clone -q "$urlb" "$scratch/still-old"
 test "$(git -C "$scratch/still-old" rev-parse HEAD)" = "$head2"
-curl -fsS "http://127.0.0.1:$portB/gossip/poll?since=0" | grep -F "$post2" >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F "$post2" >/dev/null
 grep -F 'sync failed' "$scratch/blog" >/dev/null
 
 # The failed loop ticks recorded the failure in B's sync status, and the

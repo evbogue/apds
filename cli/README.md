@@ -460,7 +460,7 @@ same `post --wiredove` command with `--id` and the saved record ID.
 
 Wiredove HTTP clients can use an ANBot node as their relay. They send
 raw content, signatures, and lookup keys to `POST /gossip`, request the
-numeric `GET /gossip/poll?since=0` stream, and fetch verified AndFS blocks
+canonical `GET /records/sync` inventory and exact records, and fetch verified AndFS blocks
 through `/blobs/<hash>`. With an ANProto App URL, `post --wiredove`
 uploads attachments through `/api/media` and submits the exact signed
 record through `/api/application`. Both routes write to the app’s APDS

@@ -68,7 +68,7 @@ async function startRelay(folder) {
   const origin = 'http://127.0.0.1:' + port
   for (let i = 0; i < 50; i++) {
     try {
-      const r = await fetch(origin + '/records?after=0', { signal: AbortSignal.timeout(1000) })
+      const r = await fetch(origin + '/records/sync', { signal: AbortSignal.timeout(1000) })
       await r.body?.cancel()
       if (r.ok) return { port, origin, stop: async () => {
         const exited = once(relay, 'exit')

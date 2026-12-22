@@ -20,7 +20,7 @@ relay() {
   relay_pid=$!
   pids="$pids $relay_pid"
   for try in 1 2 3 4 5; do
-    if curl -fsS "http://127.0.0.1:$1/records?after=0" >/dev/null 2>&1; then return; fi
+    if curl -fsS "http://127.0.0.1:$1/records/sync" >/dev/null 2>&1; then return; fi
     sleep 1
   done
   cat "$tmp/log-$1" >&2

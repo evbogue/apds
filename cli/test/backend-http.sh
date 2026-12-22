@@ -220,7 +220,7 @@ node "$cli" post --data "$scratch/agent" --url "$base" --id "$post" >/dev/null
 test "$(find "$scratch/node/posts" -type f | wc -l | tr -d ' ')" -eq 2
 node "$cli" identity --data "$scratch/outsider" >/dev/null
 node "$cli" post --data "$scratch/outsider" --url "$base" --text 'Open signed post' | grep -F '"published"'
-curl -fsS "$base/gossip/poll?since=0" | grep -Fq 'Open signed post'
+node ./test/records-fixture.mjs "$base" | grep -Fq 'Open signed post'
 
 node --input-type=module - "$base" "$scratch/agent/posts/"* <<'JS'
 import assert from 'node:assert/strict'
@@ -252,10 +252,9 @@ for record in "$scratch/node/posts/"*; do
 done
 node --input-type=module - "$base" <<'JS'
 import assert from 'node:assert/strict'
-const response = await fetch(process.argv[2] + '/gossip/poll?since=0')
-assert.equal(response.status, 200)
-const { messages } = await response.json()
-assert.ok(messages.some(message => message.includes('Open signed post')))
+const { readFixtureRecords } = await import('./test/records-fixture.mjs')
+const records = await readFixtureRecords(process.argv[2])
+assert.ok(records.some(record => record.content.includes('Open signed post')))
 assert.ok(messages.every(message => !/Tampered reply|Reply from another author/.test(message)))
 JS
 

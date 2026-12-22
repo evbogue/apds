@@ -12,7 +12,7 @@ const { chromium } = await import(pathToFileURL(resolve(checkout, 'shared/node_m
 const peer = port => 'http://127.0.0.1:' + port
 const view = await (await fetch(gateway + '/api/git/' + repo + '/overview')).json()
 const id = view.repository.updateId
-const record = await (await fetch(peer(b) + '/records/' + encodeURIComponent(id))).json()
+const { records: [record] } = await (await fetch(peer(b) + '/records/sync?id=' + encodeURIComponent(id))).json()
 const manifestId = record.content.match(/bundle:\s*\n\s*format: andfs-v1\s*\n\s*id: ([\w-]{43})/)[1]
 const { chunks } = await (await fetch(peer(b) + '/andfs/blocks/' + manifestId)).json()
 assert.ok(chunks.length >= 3)

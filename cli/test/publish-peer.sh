@@ -23,10 +23,10 @@ empty_pid=$!
 export ANBOT_APDS_ORIGIN="http://127.0.0.1:$local_port"
 for port in $local_port $peer_port $empty_port; do
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if curl -fsS "http://127.0.0.1:$port/records?after=0" >/dev/null 2>&1; then break; fi
+    if curl -fsS "http://127.0.0.1:$port/records/sync" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  curl -fsS "http://127.0.0.1:$port/records?after=0" >/dev/null
+  curl -fsS "http://127.0.0.1:$port/records/sync" >/dev/null
 done
 
 git init -q -b main --object-format=sha1 "$scratch/source"

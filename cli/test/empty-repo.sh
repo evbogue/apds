@@ -22,10 +22,10 @@ APDS_DATA_DIR="$scratch/apds" APDS_HOST=127.0.0.1 APDS_PORT="$relay_port" \
 apds_server=$!
 export ANBOT_APDS_ORIGIN="http://127.0.0.1:$relay_port"
 for attempt in 1 2 3 4 5; do
-  if curl -fsS "$ANBOT_APDS_ORIGIN/records?after=0" >/dev/null; then break; fi
+  if curl -fsS "$ANBOT_APDS_ORIGIN/records/sync" >/dev/null; then break; fi
   sleep 1
 done
-curl -fsS "$ANBOT_APDS_ORIGIN/records?after=0" >/dev/null
+curl -fsS "$ANBOT_APDS_ORIGIN/records/sync" >/dev/null
 
 node "$cli" identity --data "$scratch/owner" >"$scratch/owner-key"
 node "$cli" identity --data "$scratch/writer" >"$scratch/writer-key"
@@ -83,9 +83,9 @@ update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).up
 ANBOT_APDS_ORIGIN=${ANBOT_APDS_ORIGIN:?} node --input-type=module - "$ANBOT_APDS_ORIGIN" "$update_id" "$(cat "$scratch/writer-key")" <<'JS'
 import assert from 'node:assert/strict'
 const [, , origin, id, writer] = process.argv
-const response = await fetch(new URL('/records/' + encodeURIComponent(id), origin))
+const response = await fetch(new URL('/records/sync?id=' + encodeURIComponent(id), origin))
 assert.equal(response.status, 200)
-const record = await response.json()
+const { records: [record] } = await response.json()
 assert.equal(record.id, id)
 assert.equal(record.signature.slice(0, 44), writer, 'first git-update must be signed by the CLI writer')
 assert.match(record.content, /type: git-update/)

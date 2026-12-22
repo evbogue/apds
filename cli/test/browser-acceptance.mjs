@@ -102,7 +102,7 @@ try {
   const newUrl = '/git/' + created + '.git'
   const first = JSON.parse(cli('push', '--data', developer, '--source', join(dir, 'source'),
     '--repo=' + created, '--peer', gateway + newUrl, '--branch', 'main'))
-  const record = await (await fetch(relay + '/records/' + encodeURIComponent(first.updateId))).json()
+  const { records: [record] } = await (await fetch(relay + '/records/sync?id=' + encodeURIComponent(first.updateId))).json()
   assert.equal(record.signature.slice(0, 44), key)
   await page.reload()
   await page.getByRole('link', { name: 'Permalink at commit ' + first.commit }).waitFor()

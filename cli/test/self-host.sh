@@ -65,10 +65,10 @@ json_field() {
 env -u APDS_PEER APDS_DATA_DIR="$apds_data" APDS_PORT="$apds_port" node "$apds_repo/serve-node.mjs" >"$tmp/apds.log" 2>&1 &
 apds_pid=$!
 for attempt in 1 2 3 4 5; do
-  if curl -fsS "http://127.0.0.1:$apds_port/gossip/poll" >/dev/null 2>&1; then break; fi
+  if curl -fsS "http://127.0.0.1:$apds_port/records/sync" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-curl -fsS "http://127.0.0.1:$apds_port/gossip/poll" >/dev/null
+curl -fsS "http://127.0.0.1:$apds_port/records/sync" >/dev/null
 export ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port"
 
 run git clone --no-local "$source" "$tmp/source"
@@ -211,15 +211,9 @@ const [root, cli, origin, apdsData] = process.argv.slice(2)
 const { updateId } = JSON.parse(readFileSync(join(root, 'selected.json'), 'utf8'))
 const core = await import(new URL('./core.mjs', pathToFileURL(cli)))
 const { yaml } = await import(new URL('./vendor/apds/yaml.js', pathToFileURL(cli)))
-const poll = await (await fetch(origin + '/gossip/poll?since=0')).json()
-let bundleId
-for (let i = 0; i < poll.messages.length; i += 2) {
-  const signature = poll.messages[i]
-  const id = core.base64Encode(await core.sha256(core.utf8Encode(signature)))
-  if (id !== updateId) continue
-  bundleId = (await yaml.parse(poll.messages[i + 1])).bundle.id
-  break
-}
+const response = await fetch(origin + '/records/sync?' + new URLSearchParams({ id: updateId }))
+const { records: [record] } = await response.json()
+const bundleId = record?.id === updateId ? (await yaml.parse(record.content)).bundle.id : undefined
 if (!bundleId) throw new Error('Updated record not found in the APDS poll')
 const manifest = await (await fetch(origin + '/andfs/blocks/' + bundleId)).json()
 const chunkPath = join(apdsData, 'andfs-blocks', manifest.chunks[0])

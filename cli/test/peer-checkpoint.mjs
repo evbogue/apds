@@ -56,7 +56,7 @@ async function service(args, endpoint, settings, cwd = root) {
 async function relay(name) {
   const dir = join(fixture, name)
   const port = await freePort()
-  const child = await service([join(root, 'serve-node.mjs')], origin(port) + '/records', {
+  const child = await service([join(root, 'serve-node.mjs')], origin(port) + '/records/sync', {
     APDS_DATA_DIR: dir, APDS_PORT: String(port), APDS_HOST: '127.0.0.1'
   })
   return { dir, port, child }
@@ -68,9 +68,11 @@ async function stop(child) {
   await done
 }
 async function readRecord(port, id) {
-  const response = await fetch(origin(port) + '/records/' + encodeURIComponent(id))
+  const response = await fetch(origin(port) + '/records/sync?id=' + encodeURIComponent(id))
   assert.equal(response.status, 200)
-  return response.text()
+  const { records: [record] } = await response.json()
+  assert.equal(record?.id, id)
+  return JSON.stringify(record)
 }
 
 async function exercise() {

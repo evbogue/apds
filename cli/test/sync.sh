@@ -44,10 +44,10 @@ env -u APDS_PEER APDS_DATA_DIR="$scratch/apds-pag" APDS_PORT="$apds_port_pag" no
 apdsPag=$!
 for port in "$apds_port_a" "$apds_port_b" "$apds_port_pag"; do
   for attempt in 1 2 3 4 5; do
-    if curl -fsS "http://127.0.0.1:$port/gossip/poll" >/dev/null 2>&1; then break; fi
+    if curl -fsS "http://127.0.0.1:$port/records/sync" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  curl -fsS "http://127.0.0.1:$port/gossip/poll" >/dev/null
+  curl -fsS "http://127.0.0.1:$port/records/sync" >/dev/null
 done
 
 await_file() {
@@ -77,15 +77,15 @@ stop_shim() {
   rm -f "$scratch/shim.url"
 }
 
-# Assert node B's /gossip/poll?since=0 response contains the given text.
+# Assert node B's /records/sync response contains the given text.
 feed_serves() {
   url=$(cat "$scratch/urlb")
   base=${url%%/git/*}
   node --input-type=module - "$base" "$1" <<'JS'
 import assert from 'node:assert/strict'
-const response = await fetch(process.argv[2] + '/gossip/poll?since=0')
-assert.equal(response.status, 200)
-assert.ok((await response.text()).includes(process.argv[3]))
+const { readFixtureRecords } = await import('./test/records-fixture.mjs')
+const records = await readFixtureRecords(process.argv[2])
+assert.ok(records.some(record => record.content.includes(process.argv[3])))
 JS
 }
 
@@ -134,15 +134,15 @@ ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scra
 git -C "$scratch/clone" fetch -q origin
 test "$(git -C "$scratch/clone" rev-parse origin/main)" = "$head2"
 git -C "$scratch/clone" merge-base --is-ancestor "$head1" "$head2"
-curl -fsS "http://127.0.0.1:$portB/gossip/poll?since=0" | grep -F "$head2"
+node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F "$head2" >/dev/null
 
 # (2b) A post published on A replicates to B through sync. B stores it in
-# APDS, serves it on /gossip/poll?since=0, and a re-pull stores nothing.
+# APDS, serves it on /records/sync, and a re-pull stores nothing.
 postText='Feed replication reaches node B'
 ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" post --data "$scratch/a" --text "$postText" >/dev/null
 syncOut=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA")
 printf '%s' "$syncOut" | grep -F '"posts":1' >/dev/null
-curl -fsS "http://127.0.0.1:$apds_port_b/records" | grep -F "$postText" >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$apds_port_b" | grep -F "$postText" >/dev/null
 test ! -d "$scratch/b/posts"
 feed_serves "$postText"
 again=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA")
@@ -199,7 +199,7 @@ git -C "$scratch/clone" fetch -q origin
 test "$(git -C "$scratch/clone" rev-parse origin/main)" = "$head3"
 git -C "$scratch/clone" merge-base --is-ancestor "$head2" "$head3"
 # The post interleaved with the chain sync is still held and served.
-curl -fsS "http://127.0.0.1:$apds_port_b/records" | grep -F "$postText" >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$apds_port_b" | grep -F "$postText" >/dev/null
 feed_serves "$postText"
 
 # (3c) A tampered post offered over sync is rejected; the original post
@@ -226,11 +226,11 @@ for attempt in 1 2; do
   ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA" >/dev/null
 done
 for port in "$portA" "$portB"; do
-  feed=$(curl -fsS "http://127.0.0.1:$port/gossip/poll?since=0" |
-    node -pe 'JSON.parse(require("node:fs").readFileSync(0)).messages.filter((_, i) => i % 2).join("\n")')
+  feed=$(node ./test/records-fixture.mjs "http://127.0.0.1:$port" |
+    node -pe 'JSON.parse(require("node:fs").readFileSync(0)).map(record => record.content).join("\n")')
   test "$(printf '%s' "$feed" | grep -c 'Post composed on A')" -eq 1
   test "$(printf '%s' "$feed" | grep -c 'Reply composed on B')" -eq 1
-  test "$(printf '%s' "$feed" | grep -c "$head2")" -eq 1
+  test "$(printf '%s' "$feed" | grep -F 'Pushed [' | grep -c "$head2")" -eq 1
 done
 # (4) Head discovery, direct retrieval, and gap repair (SYNC work order §3).
 # Build fixtures on A: a chain p1 -> p2 -> p3, a fork from p1, a legacy
@@ -338,8 +338,8 @@ p2path=$(post_path "$p2")
 curl -fsS -D "$scratch/post.headers" "http://127.0.0.1:$portA/posts/$p2path" -o "$scratch/post.body"
 grep -i -F 'access-control-allow-origin: *' "$scratch/post.headers" >/dev/null
 encodedP2=$(node -p 'encodeURIComponent(process.argv[1])' "$p2")
-curl -fsS "http://127.0.0.1:$apds_port_a/records/$encodedP2" >"$scratch/p2.apds"
-node -e 'const fs = require("node:fs"); require("node:assert/strict").deepEqual(...process.argv.slice(1).map(file => JSON.parse(fs.readFileSync(file))))' "$scratch/post.body" "$scratch/p2.apds"
+curl -fsS "http://127.0.0.1:$apds_port_a/records/sync?id=$encodedP2" >"$scratch/p2.apds"
+node -e 'const fs = require("node:fs"); require("node:assert/strict").deepEqual(...process.argv.slice(1).map(file => JSON.parse(fs.readFileSync(file))).map((value, index) => index ? value.records[0] : value))' "$scratch/post.body" "$scratch/p2.apds"
 p2file=$(apds_record_file "$p2")
 p3file=$(apds_record_file "$p3")
 test "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$portA/posts/$(post_path 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=')")" = 404
@@ -421,7 +421,7 @@ printf '%s' "$resumeOut" | grep -F '"fetched":0' >/dev/null
 printf '%s' "$resumeOut" | grep -F '"posts":0' >/dev/null
 printf '%s' "$resumeOut" | grep -F '"cursorReplay":false' >/dev/null
 encodedCursor=$(node -pe 'encodeURIComponent(process.argv[1])' "$shimCursor")
-grep -F "poll /gossip/poll?since=$encodedCursor" "$scratch/shim.passthrough.log" >/dev/null
+grep -F "poll /records/sync?cursor=$encodedCursor" "$scratch/shim.passthrough.log" >/dev/null
 test "$(cursor_for "$originShim")" = "$shimCursor"
 stop_shim
 
@@ -447,14 +447,9 @@ printf '%s' "$bogusOut" | grep -F '"posts":0' >/dev/null
 node --input-type=module - "$top" "$cursor_file" "$originA" <<'JS'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { pathToFileURL } from 'node:url'
-import { join } from 'node:path'
-const [top, file, origin] = process.argv.slice(2)
-const { parseJson, base64Decode } = await import(pathToFileURL(join(top, 'core.mjs')))
+const [, file, origin] = process.argv.slice(2)
 const cursor = JSON.parse(readFileSync(file, 'utf8'))[origin]
-const decoded = parseJson(base64Decode(cursor, true))
-assert.ok(Array.isArray(decoded) && decoded.length === 2)
-assert.ok(Number.isSafeInteger(decoded[0]) && typeof decoded[1] === 'string')
+assert.match(cursor, /^[0-9a-f-]{36}:\d+$/)
 JS
 
 # (5c) Empty and post-only incremental pulls carry no Git metadata: the
@@ -475,7 +470,7 @@ printf '%s' "$postOnlyOut" | grep -F '"stored":0' >/dev/null
 printf '%s' "$postOnlyOut" | grep -F '"fetched":0' >/dev/null
 printf '%s' "$postOnlyOut" | grep -F '"posts":1' >/dev/null
 test "$(selection_update "$scratch/b")" = "$beforeUpdate"
-curl -fsS "http://127.0.0.1:$apds_port_b/records" | grep -F 'Post-only incremental pull' >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$apds_port_b" | grep -F 'Post-only incremental pull' >/dev/null
 
 # (5d) A new Git update whose parent and repository record are held
 # locally: the incremental page carries only the new update, and B still
@@ -511,7 +506,7 @@ printf '%s' "$repairOut" | grep -F '"posts":1' >/dev/null
 printf '%s' "$repairOut" | grep -F '"gaps":[]' >/dev/null
 test -s "$scratch/apds-b/$p2file"
 encodedShimCursor2=$(node -pe 'encodeURIComponent(process.argv[1])' "$shimCursor2")
-grep -F "poll /gossip/poll?since=$encodedShimCursor2" "$scratch/shim.passthrough.log" >/dev/null
+grep -F "poll /records/sync?cursor=$encodedShimCursor2" "$scratch/shim.passthrough.log" >/dev/null
 stop_shim
 
 # (5f) A backdated arrival after the cursor advances: a root post signed
@@ -541,7 +536,7 @@ test -n "$lateId"
 lateOut=$(ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "$originA")
 printf '%s' "$lateOut" | grep -F '"posts":1' >/dev/null
 printf '%s' "$lateOut" | grep -F '"gaps":[]' >/dev/null
-curl -fsS "http://127.0.0.1:$apds_port_b/records" | grep -F 'Backdated late arrival' >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$apds_port_b" | grep -F 'Backdated late arrival' >/dev/null
 test -s "$scratch/apds-b/$(apds_record_file "$lateId")"
 
 printf 'PASS: peer sync served %s, propagated %s, rejected corrupt data, and retried to %s.\n' "$head1" "$head2" "$head3"

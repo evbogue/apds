@@ -11,7 +11,7 @@
 // advertised author), delay (waits --delay-ms before proxying, logging
 // the in-flight request count so tests can prove a client never runs two
 // pulls at once), passthrough (no tampering). --log-poll logs every
-// /gossip/poll request URL to stderr so tests can prove a pull resumed
+// /records/sync request URL to stderr so tests can prove a pull resumed
 // from a stored cursor. Tampering is logged to stderr so tests can prove the
 // shim actually interfered.
 import { createServer } from 'node:http'
@@ -39,12 +39,14 @@ if (!Number.isSafeInteger(delayMs) || delayMs < 0) throw new Error('Invalid --de
 let inFlight = 0
 
 const server = createServer(async (request, response) => {
-  if (logPoll && request.url.startsWith('/gossip/poll')) console.error(`poll ${request.url}`)
+  const sync = new URL(request.url, upstream)
+  const exact = sync.pathname === '/records/sync' && sync.searchParams.has('id')
+  if (logPoll && request.url.startsWith('/records/sync')) console.error(`poll ${request.url}`)
   // Delay mode proves a client never runs two pulls at once: count only
   // the pull client's endpoints. A live WebSocket handshake to
   // /gossip/live is a separate subscription, not a pull, and must not
   // count toward pull concurrency.
-  const isPull = request.url.startsWith('/gossip/poll') || request.url.startsWith('/gossip/heads') ||
+  const isPull = request.url.startsWith('/records/sync') || request.url.startsWith('/gossip/heads') ||
     request.url.startsWith('/posts/') || request.url.startsWith('/blocks/')
   if (mode === 'delay' && isPull) {
     inFlight++
@@ -54,7 +56,7 @@ const server = createServer(async (request, response) => {
     if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs))
     const upstreamResponse = await fetch(upstream + request.url, { redirect: 'error' })
     let bytes = new Uint8Array(await upstreamResponse.arrayBuffer())
-    if (upstreamResponse.ok && request.url.startsWith('/gossip/poll') && mode === 'tamper-record') {
+    if (upstreamResponse.ok && exact && mode === 'tamper-record') {
       const body = JSON.parse(new TextDecoder().decode(bytes))
       const target = body.records.find(record => /^type: git-update$/m.test(record.content))
       if (target) {
@@ -66,7 +68,7 @@ const server = createServer(async (request, response) => {
         }
       }
     }
-    if (upstreamResponse.ok && request.url.startsWith('/gossip/poll') && mode === 'tamper-post') {
+    if (upstreamResponse.ok && exact && mode === 'tamper-post') {
       const body = JSON.parse(new TextDecoder().decode(bytes))
       const target = body.records.find(record => record.content.startsWith('---\n') &&
         !record.content.includes('type: git-'))
@@ -76,11 +78,11 @@ const server = createServer(async (request, response) => {
         console.error(`tampered post ${target.id}`)
       }
     }
-    if (upstreamResponse.ok && request.url.startsWith('/gossip/poll') && mode === 'drop-post') {
+    if (upstreamResponse.ok && sync.pathname === '/records/sync' && !exact && mode === 'drop-post') {
       const body = JSON.parse(new TextDecoder().decode(bytes))
-      const before = body.records.length
-      body.records = body.records.filter(record => record.id !== dropId)
-      if (body.records.length !== before) {
+      const before = body.ids.length
+      body.ids = body.ids.filter(id => id !== dropId)
+      if (body.ids.length !== before) {
         bytes = new TextEncoder().encode(JSON.stringify(body))
         console.error(`dropped post ${dropId}`)
       }

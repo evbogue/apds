@@ -66,10 +66,10 @@ env -u APDS_PEER APDS_HOST=127.0.0.1 APDS_PORT="$apds_port_b" APDS_DATA_DIR="$sc
 apds_b=$!
 for endpoint in "$ANBOT_APDS_ORIGIN" "$replica_apds"; do
   for attempt in 1 2 3 4 5; do
-    if curl -fsS "$endpoint/records" >/dev/null 2>&1; then break; fi
+    if curl -fsS "$endpoint/records/sync" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  curl -fsS "$endpoint/records" >/dev/null
+  curl -fsS "$endpoint/records/sync" >/dev/null
 done
 
 git init -q -b main --object-format=sha1 "$scratch/source"

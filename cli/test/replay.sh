@@ -172,7 +172,7 @@ test "$(git ls-remote "$(cat "$scratch/urlb")" HEAD | cut -f1)" = "$head2"
 test "$(selection_field updateId "$scratch/b")" = "$update2"
 # The bare poll URL serves the ANBot records poll; a numeric ?since=
 # routes to the Wiredove gossip poll, which never carries git-updates.
-curl -fsS "http://127.0.0.1:$portB/gossip/poll" | grep -F "$head2" >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F "$head2" >/dev/null
 
 # (b) A returns; the retry converges to v3.
 start_a
@@ -203,7 +203,7 @@ postId=$(node "$cli" post --data "$scratch/a" --text "$roguePostText" | json_fie
 test -n "$postId"
 node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA" >/dev/null
 grep -rF 'Discussing the next release' "$scratch/b/posts" >/dev/null
-curl -fsS "http://127.0.0.1:$portB/gossip/poll" | grep -F 'Discussing the next release' >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F 'Discussing the next release' >/dev/null
 test "$(git ls-remote "$(cat "$scratch/urlb")" HEAD | cut -f1)" = "$head3"
 test "$(selection_field updateId "$scratch/b")" = "$update3"
 
@@ -217,7 +217,7 @@ printf '{"id":' >"$scratch/b/posts/$postPath"
 stop_b
 rm -rf "$scratch/b/cache"
 start_b
-curl -fsS "http://127.0.0.1:$portB/gossip/poll" | grep -F "$head3" >/dev/null
+node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F "$head3" >/dev/null
 grep -F 'Skipping unverified record' "$scratch/logb" >/dev/null
 grep -F 'Skipping unverified post' "$scratch/logb" >/dev/null
 git clone -q "$(cat "$scratch/urlb")" "$scratch/rebuilt"

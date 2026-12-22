@@ -35,7 +35,7 @@ for attempt in $(seq 1 50); do
 done
 test -n "$port"
 export ANBOT_APDS_ORIGIN=http://127.0.0.1:$port
-wait_http "$ANBOT_APDS_ORIGIN/records"
+wait_http "$ANBOT_APDS_ORIGIN/records/sync"
 
 git init -q -b main --object-format=sha1 "$scratch/source"
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Initial
@@ -74,9 +74,9 @@ import { readMessage } from './wiredove-content.mjs'
 const [scratch, writer, pusher, parent, reply, post, update, cleared] = process.argv.slice(2)
 const json = async name => JSON.parse(await readFile(scratch + '/' + name + '.json', 'utf8'))
 async function fetchRecord(id) {
-  const res = await fetch(process.env.ANBOT_APDS_ORIGIN + '/records/' + encodeURIComponent(id))
+  const res = await fetch(process.env.ANBOT_APDS_ORIGIN + '/records/sync?id=' + encodeURIComponent(id))
   assert.equal(res.status, 200)
-  const record = await res.json()
+  const { records: [record] } = await res.json()
   assert.equal(record.id, id)
   return record
 }

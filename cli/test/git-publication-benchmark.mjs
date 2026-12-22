@@ -114,7 +114,7 @@ async function relay(name) {
     APDS_DATA_DIR: folder, APDS_HOST: '127.0.0.1', APDS_PORT: String(port),
   })
   const origin = statusURL(port)
-  await ready(origin + '/records?after=0', service)
+  await ready(origin + '/records/sync', service)
   return { port, origin, folder, async stop() {
     const exited = once(service.child, 'exit')
     service.child.kill()

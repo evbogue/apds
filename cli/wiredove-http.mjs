@@ -10,8 +10,6 @@ import { readLegacyWiredoveImage } from './wiredove-image.mjs'
 
 const maxContentBytes = 65536
 const maxStaged = 128
-const pageSize = 100
-const maxPageBytes = 16 * 1024 * 1024
 const headers = {
   'Content-Type': 'application/json', 'Cache-Control': 'no-store',
   'Access-Control-Allow-Origin': '*', 'X-Content-Type-Options': 'nosniff'
@@ -64,26 +62,6 @@ export function wiredoveGossip(root, media, avatars, repository, hooks = {}) {
         response.writeHead(404, headers).end()
       } catch {
         response.writeHead(503, headers).end()
-      }
-    },
-
-    async poll(response, since) {
-      try {
-        const entries = [repository, ...await visible()].filter(entry => entry.timestamp > since)
-          .sort((a, b) => a.timestamp - b.timestamp)
-        let end = Math.min(pageSize, entries.length)
-        while (end < entries.length && entries[end].timestamp === entries[end - 1].timestamp) end++
-        requireThat(end <= 256, 'Too many Wiredove records share one timestamp')
-        const page = entries.slice(0, end)
-        const body = JSON.stringify({
-          messages: page.flatMap(({ record }) => [record.signature, record.content]),
-          nextSince: page.at(-1)?.timestamp ?? since
-        })
-        requireThat(Buffer.byteLength(body) <= maxPageBytes, 'Wiredove poll page exceeds size limit')
-        response.writeHead(200, headers).end(body)
-      } catch (error) {
-        console.error(error.message)
-        response.writeHead(503, headers).end('{}')
       }
     },
 

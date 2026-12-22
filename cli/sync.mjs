@@ -42,6 +42,7 @@ import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.
 import { bundlePayloadPlan, fullBundleFormat, incrementalBundleFormat } from './git-bundles.mjs'
 import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { verifySocialRecord } from './social.mjs'
+import { readRecordSyncPage } from '../lib/record-sync.js'
 import { findGaps } from './chain.mjs'
 
 const maxPages = 1000
@@ -63,10 +64,10 @@ async function fetchChecked(url) {
   return response
 }
 
-async function fetchPoll(base, cursor) {
-  const url = cursor ? `${base}/gossip/poll?since=${encodeURIComponent(cursor)}` : `${base}/gossip/poll`
-  const text = await (await fetchChecked(url)).text()
-  return parsePoll(text)
+async function fetchRecordSync(base, params) {
+  const text = await (await fetchChecked(`${base}/records/sync?${params}`)).text()
+  requireThat(text.length <= maxPollBytes, 'APDS sync response too large')
+  return parseJson(text)
 }
 
 function parsePoll(text) {
@@ -132,7 +133,15 @@ export async function pull(store, baseUrl, options = {}) {
     const bytes = await transport.poll(cursor)
     requireThat(bytes instanceof Uint8Array && bytes.byteLength <= maxPollBytes, 'Invalid poll response')
     return parsePoll(utf8Decode(bytes))
-  } : cursor => fetchPoll(base, cursor)
+  } : async cursor => {
+    const page = await readRecordSyncPage(params => fetchRecordSync(base, params), cursor)
+    return {
+      records: page.records,
+      nextSince: page.records.length || page.reset || !cursor ? page.cursor : null,
+      more: page.more,
+      reset: page.reset,
+    }
+  }
   const readBlock = transport ? async hash => {
     const bytes = await transport.block(hash)
     requireThat(bytes instanceof Uint8Array, 'Invalid AndFS block response')
@@ -157,8 +166,10 @@ export async function pull(store, baseUrl, options = {}) {
       const found = []
       let cursor = start
       let nextSince = null
+      let replayed = false
       for (let page = 0; page < maxPages; page++) {
         const body = await readPoll(cursor)
+        replayed ||= Boolean(body.reset)
         for (const record of body.records) {
           const author = recordAuthor(record)
           if (isGitRecordType(await peekRecordType(record.content))) {
@@ -168,13 +179,13 @@ export async function pull(store, baseUrl, options = {}) {
           }
         }
         if (body.nextSince !== null) nextSince = body.nextSince
-        if (body.records.length === 0 || body.nextSince === null) return { found, nextSince }
+        if (body.more === false || body.records.length === 0 || body.nextSince === null) return { found, nextSince, replayed }
         cursor = body.nextSince
       }
       throw new Error('Poll page limit exceeded')
     }
     try {
-      return { ...(await run(startCursor)), replayed: false }
+      return await run(startCursor)
     } catch (error) {
       if (error?.status === 400 && startCursor) {
         return { ...(await run(null)), replayed: true }
@@ -327,24 +338,10 @@ export async function pull(store, baseUrl, options = {}) {
       let record
       if (transport?.record) record = await transport.record(id)
       else if (!transport) {
-        const response = await fetch(base + '/git/records/' + recordPath(id), {
-          redirect: 'error', signal: AbortSignal.timeout(requestTimeout)
-        })
-        if (response.ok) {
-          const reader = response.body.getReader()
-          let length = 0
-          const chunks = []
-          try {
-            for (;;) {
-              const { done, value } = await reader.read()
-              if (done) break
-              length += value.length
-              requireThat(length <= 128 * 1024, 'Git record exceeds size limit')
-              chunks.push(value)
-            }
-          } finally { await reader.cancel() }
-          record = parseJson(utf8Decode(concat(...chunks)))
-        } else await response.body?.cancel()
+        const { records } = await fetchRecordSync(base, new URLSearchParams({ id }))
+        requireThat(Array.isArray(records) && records.length <= 1, 'Invalid exact Git record response')
+        record = records[0]
+        if (record) requireThat(utf8Encode(JSON.stringify(record)).length <= 128 * 1024, 'Git record exceeds size limit')
       }
       if (!record) throw error
       requireThat(record.id === id, 'Unexpected Git record ID')
@@ -413,12 +410,10 @@ export async function pull(store, baseUrl, options = {}) {
   }
 
   async function fetchPostById(id) {
-    const response = await fetch(`${base}/posts/${recordPath(id)}`, { redirect: 'error', signal: AbortSignal.timeout(requestTimeout) })
-    if (response.status === 404) return null
-    requireThat(response.ok, `Post request failed with status ${response.status}`)
-    const text = await response.text()
-    requireThat(text.length <= maxPollBytes, 'Post response too large')
-    const record = parseJson(text)
+    const { records } = await fetchRecordSync(base, new URLSearchParams({ id }))
+    requireThat(Array.isArray(records) && records.length <= 1, 'Invalid exact record response')
+    const [record] = records
+    if (!record) return null
     const post = await verifySocialRecord(record)
     requireThat(post.id === id, 'Post ID does not match the request')
     return { record, post }

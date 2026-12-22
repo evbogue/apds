@@ -54,7 +54,7 @@ curl -fsS "$base_a$media" -o "$scratch/fetched.png"
 cmp "$scratch/avatar.png" "$scratch/fetched.png"
 curl -fsSI "$base_a$media" | grep -iF 'Content-Type: image/png'
 post=$(node "$cli" post --data "$scratch/author" --url "$base_a" --text 'A post with a profile' | json_field id)
-curl -fsS "$base_a/gossip/poll?since=0" | grep -Fq 'Avatar test <name>'
+node ./test/records-fixture.mjs "$base_a" | grep -Fq 'Avatar test <name>'
 
 node "$cli" sync --data "$scratch/b" --url "$base_a"
 node "$cli" serve --data "$scratch/b" --port "$port_b" >"$scratch/b.url" &

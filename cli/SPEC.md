@@ -206,12 +206,10 @@ carry `Access-Control-Allow-Origin: *` so browser peers can fetch them
 cross-origin. They serve only records and blocks the node holds, and never
 accept unverified data.
 
-`GET /gossip/poll?since=<cursor>` returns records after the cursor, paginated
-at 100 records per page, in (payload-timestamp, record ID) order:
-
-```json
-{"records":[{"id":"...","signature":"...","content":"..."}],"nextSince":"..."}
-```
+`GET /records/sync?cursor=<cursor>` lists up to 100 signed record IDs in
+APDS inventory order; omit the cursor for a full replay. Fetch exact
+envelopes in bounded groups with repeated `id` query parameters on the
+same endpoint. Verify each envelope before advancing the saved cursor.
 
 The stream carries Git records and signed social messages. New social
 messages contain Wiredove YAML front matter and Markdown, limited to 65,536
@@ -225,21 +223,15 @@ post, reply, and edit so readers can render attribution from the signed message.
 These fields are optional. Preserve an explicit avatar removal and preserve
 the exact signed bytes when replicating or retrying an existing record.
 
-The Wiredove HTTP view of `GET /gossip/poll` uses an explicit numeric
-`since` and returns `{messages, nextSince}`. The flat list carries exact
-signature and content strings. `POST /gossip` accepts individual text
-strings or lookup keys. An author key returns its public tip signatures,
-a signature ID returns the signature, and a content hash returns the
-original content. `GET /blobs/<hash>` serves verified AndFS blocks
-referenced by public media records.
+`POST /gossip` accepts exact content, signatures, and lookup keys.
+An author key returns its public tip signatures, a signature ID returns
+the signature, and a content hash returns the original content.
+`GET /blobs/<hash>` serves verified AndFS blocks for public media records.
 
-The cursor is opaque Base64url JSON `[timestamp, recordId]`, where `timestamp`
-is the 13-digit payload timestamp from the verified signed payload. `nextSince`
-is the cursor for the following page, or null at the end of the records. An
-invalid cursor is a 400. The server keeps no index: it scans its record and
-post stores, verifies each record — posts against the post rules — skips
-unverified ones with a log line, sorts the verified records, and filters by
-the cursor, so the cursor stays correct across restarts.
+Inventory cursors are opaque to clients. Invalid cursors cause one full
+replay; APDS can also signal a reset when its inventory generation changes.
+Inventory order captures late arrivals even if their signed timestamps
+predate the last pull. Replayed records are deduplicated by signed ID.
 
 The pull client persists each peer's last usable cursor in
 `poll-cursors.json` in the data directory: one JSON map from the peer's

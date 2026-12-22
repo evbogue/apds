@@ -54,26 +54,26 @@ await_url() {
 }
 
 feed_shows() {
-  if ! curl -fsS "http://127.0.0.1:$1/gossip/poll?since=0" | grep -qF "$2"; then
+  if ! node ./test/records-fixture.mjs "http://127.0.0.1:$1" | grep -qF "$2"; then
     printf 'Feed on %s does not show %s\n' "$1" "$2" >&2
     exit 1
   fi
 }
 
 feed_lacks() {
-  if curl -fsS "http://127.0.0.1:$1/gossip/poll?since=0" | grep -qF "$2"; then
+  if node ./test/records-fixture.mjs "http://127.0.0.1:$1" | grep -qF "$2"; then
     printf 'Feed on %s unexpectedly shows %s\n' "$1" "$2" >&2
     exit 1
   fi
 }
 
-# Poll E's /gossip/poll?since=0 until it contains the given text (or fail).
+# Poll E's /records/sync until it contains the given text (or fail).
 await_feed() {
   attempts=0
-  until curl -fsS "http://127.0.0.1:$portE/gossip/poll?since=0" 2>/dev/null | grep -qF "$1"; do
+  until node ./test/records-fixture.mjs "http://127.0.0.1:$portE" 2>/dev/null | grep -qF "$1"; do
     attempts=$((attempts + 1))
     if [ "$attempts" -ge 40 ]; then
-      printf 'Timed out waiting for %s on E /gossip/poll?since=0\n' "$1" >&2
+      printf 'Timed out waiting for %s on E /records/sync\n' "$1" >&2
       return 1
     fi
     sleep 0.5
@@ -132,7 +132,7 @@ test "$out" = '{"restricted":true,"authors":[]}'
 node "$cli" unfollow --data "$scratch/fresh" --author "$keyA" >/dev/null
 test ! -e "$scratch/fresh/follows.json"
 
-# (2) B follows A only: sync stores A's post, skips C's, and /gossip/poll?since=0 shows
+# (2) B follows A only: sync stores A's post, skips C's, and /records/sync shows
 # only A's. Git sync is unaffected by the list.
 node "$cli" follow --data "$scratch/b" --author "$keyA" >/dev/null
 node "$cli" identity --data "$scratch/b" >/dev/null

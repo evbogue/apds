@@ -130,27 +130,6 @@ async function pollRecords(root, cursor) {
   }
 }
 
-async function servePoll(root, response, query) {
-  const since = new URLSearchParams(query).get('since')
-  let cursor = null
-  try {
-    if (since) cursor = decodeCursor(since)
-  } catch {
-    response.writeHead(400).end('Invalid poll cursor\n')
-    return
-  }
-  try {
-    const page = await pollRecords(root, cursor)
-    response.writeHead(200, {
-      'Content-Type': 'application/json', 'Cache-Control': 'no-store',
-      'Access-Control-Allow-Origin': '*'
-    }).end(JSON.stringify(page))
-  } catch (error) {
-    console.error(error.message)
-    response.writeHead(503).end('Publication unavailable\n')
-  }
-}
-
 // Broadcast a pushed update and its receipt to live subscribers, so a peer
 // learns of the push without waiting for its next sync tick.
 async function broadcastPush(live, root, updateId) {
@@ -542,15 +521,6 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       const postById = /^\/posts\/([A-Za-z0-9_-]{43})$/.exec(pathname)
       if (postById) {
         await servePostById(root, response, postById[1])
-        return
-      }
-      if (pathname === '/gossip/poll') {
-        const since = new URLSearchParams(query).get('since')
-        if (/^(0|[1-9][0-9]{0,15})$/.test(since ?? '') && Number.isSafeInteger(Number(since))) {
-          await wiredove.poll(response, Number(since))
-        } else {
-          await servePoll(root, response, query)
-        }
         return
       }
       const wiredoveBlock = /^\/blobs\/([A-Za-z0-9_-]{43})$/.exec(pathname)

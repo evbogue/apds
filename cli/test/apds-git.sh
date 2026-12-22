@@ -62,8 +62,8 @@ writer_apds_pid=$!
 pids="$writer_apds_pid"
 env -u APDS_PEER APDS_DATA_DIR="$scratch/peer-apds" APDS_PORT="$peer_store" node "$seed/serve-node.mjs" > "$scratch/peer-apds.log" &
 pids="$pids $!"
-wait_http "$writer_origin/gossip/poll"
-wait_http "$peer_origin/gossip/poll"
+wait_http "$writer_origin/records/sync"
+wait_http "$peer_origin/records/sync"
 ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/writer" \
   --source "$scratch/source" --branch main --port "$writer_git" > "$scratch/publication.json"
 tree=$(git -C "$scratch/source" rev-parse 'HEAD^{tree}')
@@ -91,7 +91,7 @@ node "$cli" discover --peer "$peer_ws" | node -e '
 shim_port=${ANBOT_TEST_BLOCK_SHIM_PORT:-18996}
 node "$repo/test/andfs-transport-shim.mjs" "$writer_origin" "$shim_port" > "$scratch/shim.log" &
 pids="$pids $!"
-wait_http "http://127.0.0.1:$shim_port/records"
+wait_http "http://127.0.0.1:$shim_port/records/sync"
 GIT_ALLOW_PROTOCOL= ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" \
   --peer "ws://127.0.0.1:$shim_port" "--repo=$repo_id"
 grep -qF 'Dropped WebSocket on AndFS block request' "$scratch/shim.log"
@@ -123,7 +123,7 @@ start_fresh() {
     node "$seed/serve-node.mjs" > "$scratch/fresh-apds.log" &
   fresh_pid=$!
   pids="$pids $fresh_pid"
-  wait_http "$fresh_origin/records"
+  wait_http "$fresh_origin/records/sync"
 }
 start_fresh
 ANBOT_APDS_ORIGIN="$fresh_origin" ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" \
@@ -145,11 +145,11 @@ ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" push --data "$scratch/writer" \
   --source "$scratch/source" --branch main --url "$clone"
 update=$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")
 record_url=$(node -p 'encodeURIComponent(process.argv[1])' "$update")
-bundle=$(curl -fsS "$writer_origin/records/$record_url" | node --input-type=module -e '
+bundle=$(curl -fsS "$writer_origin/records/sync?id=$record_url" | node --input-type=module -e '
   import { readFileSync } from "node:fs"
   import { verifyGitRecord } from "./git-records.mjs"
   import { recordAuthor } from "./core.mjs"
-  const record = JSON.parse(readFileSync(0, "utf8"))
+  const { records: [record] } = JSON.parse(readFileSync(0, "utf8"))
   const { body } = await verifyGitRecord(record, recordAuthor(record))
   if (body.commit !== process.argv[1] || body.ref !== "refs/heads/main") process.exit(1)
   console.log(body.bundle.id)
@@ -162,7 +162,7 @@ if ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scra
   exit 1
 fi
 grep -F "$bundle" "$scratch/pending.log"
-curl -fsS "$peer_origin/records/$record_url" >/dev/null
+curl -fsS "$peer_origin/records/sync?id=$record_url" >/dev/null
 test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$expected"
 test "$(curl -sS -o "$scratch/status.json" -w '%{http_code}' "$commit_url?rev=$next")" = 409
 test "$(node -p 'require(process.argv[1]).error' "$scratch/status.json")" = pending

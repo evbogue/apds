@@ -43,8 +43,8 @@ writer_apds_pid=$!
 pids="$writer_apds_pid"
 env -u APDS_PEER APDS_DATA_DIR="$scratch/peer-apds" APDS_PORT="$peer_store" node "$apds/serve-node.mjs" > "$scratch/peer-apds.log" &
 pids="$pids $!"
-wait_http "$writer_origin/gossip/poll"
-wait_http "$peer_origin/gossip/poll"
+wait_http "$writer_origin/records/sync"
+wait_http "$peer_origin/records/sync"
 ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/writer" \
   --source "$scratch/source" --branch main --port "$writer_git" > "$scratch/publication.json"
 tree=$(git -C "$scratch/source" rev-parse 'HEAD^{tree}')

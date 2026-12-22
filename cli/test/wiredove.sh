@@ -25,10 +25,10 @@ env -u APDS_PEER APDS_HOST=127.0.0.1 APDS_PORT="$apds_reader_port" APDS_DATA_DIR
 apds_reader=$!
 for endpoint in "$ANBOT_APDS_ORIGIN" "$WIREDOVE_TEST_READER_APDS"; do
   for attempt in 1 2 3 4 5; do
-    if curl -fsS "$endpoint/records" >/dev/null 2>&1; then break; fi
+    if curl -fsS "$endpoint/records/sync" >/dev/null 2>&1; then break; fi
     sleep 1
   done
-  curl -fsS "$endpoint/records" >/dev/null
+  curl -fsS "$endpoint/records/sync" >/dev/null
 done
 git init -q -b main --object-format=sha1 "$scratch/source"
 git -C "$scratch/source" -c user.name=Test -c user.email=test@example.invalid commit --allow-empty -qm Wiredove
@@ -108,17 +108,11 @@ const sources = join(root, 'wiredove-sources')
 await mkdir(sources, { recursive: true })
 assert.equal((await fetch(baseURL + '/wiredove/image?id=' + mediaRecord.id + '&hash=' + item.id)).status, 404)
 
-const page = await relay.poll(0)
-assert.equal(typeof page.nextSince, 'number')
-assert(page.messages.includes(remote.signature) && page.messages.includes(remote.content))
-assert.deepEqual((await relay.poll(page.nextSince)).messages, [])
-const native = await (await fetch(baseURL + '/gossip/poll')).json()
-assert(native.records.some(record => record.id === remote.id))
-const repo = native.records.find(record => record.content.includes('type: git-repo'))
+const { readFixtureRecords } = await import('./test/records-fixture.mjs')
+const records = await readFixtureRecords(baseURL)
+assert(records.some(record => record.id === remote.id && record.signature === remote.signature && record.content === remote.content))
+const repo = records.find(record => record.content.includes('type: git-repo'))
 assert(repo)
-const repoIndex = page.messages.indexOf(repo.signature)
-assert(repoIndex >= 0)
-assert.equal(page.messages[repoIndex + 1], repo.content)
 assert.deepEqual(await relay.gossip(repo.id), [repo.signature])
 assert.deepEqual(await relay.gossip(await an.hash(repo.content)), [repo.content])
 

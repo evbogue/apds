@@ -89,13 +89,14 @@ assert.equal((await submit(unheld)).status, 201)
 JS
 git -C "$scratch/working" branch other
 if node "$cli" push --data "$scratch/agent" --source "$scratch/working" --url "$url" --branch other; then exit 1; fi
-curl -fsS "http://127.0.0.1:$port/gossip/poll?since=0" | node -e '
-  const { messages } = JSON.parse(require("node:fs").readFileSync(0))
+node ./test/records-fixture.mjs "http://127.0.0.1:$port" | node -e '
+  const records = JSON.parse(require("node:fs").readFileSync(0))
+  const messages = records.filter(record => !/^type: git-(?!repo$)/m.test(record.content)).map(record => record.content)
   const assert = require("node:assert/strict")
-  // Two entries per record (signature + content): the git-repo record plus
+  // The public feed contains the git-repo record plus
   // the three accepted chain-link test posts above.
-  assert.equal(messages.length, 8)
-  assert.match(messages[1], /^type: git-repo$/m)
+  assert.equal(messages.length, 4)
+  assert.ok(messages.some(message => /^type: git-repo$/m.test(message)))
 '
 announcement=$(node "$cli" push --data "$scratch/agent" --source "$scratch/working" --url "$url" | tail -1 | node -pe '
   const result = JSON.parse(require("node:fs").readFileSync(0))
@@ -104,14 +105,14 @@ announcement=$(node "$cli" push --data "$scratch/agent" --source "$scratch/worki
 ')
 test "$(git ls-remote "$url" HEAD | cut -f1)" = "$new"
 node "$cli" push --data "$scratch/agent" --source "$scratch/working" --url "$url"
-curl -fsS "http://127.0.0.1:$port/gossip/poll" | grep -Fq 'git-push-receipt'
+node ./test/records-fixture.mjs "http://127.0.0.1:$port" | grep -Fq 'git-push-receipt'
 curl -fsSG "http://127.0.0.1:$port/raw" --data-urlencode "post=$announcement" | node -e '
   const record = JSON.parse(require("node:fs").readFileSync(0))
   if (!record.content.startsWith("---\n") || !record.content.includes(process.argv[1]) ||
     record.signature.slice(0, 44) !== process.argv[2]) process.exit(1)
 ' "$new" "$(cat "$scratch/allowlist")"
-curl -fsS "http://127.0.0.1:$port/gossip/poll?since=0" | node -e '
-  const { messages } = JSON.parse(require("node:fs").readFileSync(0))
+node ./test/records-fixture.mjs "http://127.0.0.1:$port" | node -e '
+  const messages = JSON.parse(require("node:fs").readFileSync(0)).flatMap(record => [record.signature, record.content])
   const announcements = messages.filter((message, index) => index % 2 && message.includes("Pushed ["))
   require("node:assert/strict").equal(announcements.length, 1)
   require("node:assert/strict").ok(announcements[0].includes("/commit?rev=" + process.argv[1] + ")"))
@@ -131,5 +132,5 @@ for attempt in 1 2 3 4 5; do
   sleep 1
 done
 test "$(git ls-remote "$url" HEAD | cut -f1)" = "$new"
-curl -fsS "http://127.0.0.1:$port/gossip/poll?since=0" | grep -Fq "$new"
+node ./test/records-fixture.mjs "http://127.0.0.1:$port" | grep -Fq "$new"
 printf 'PASS: authenticated push published %s and survived cache deletion.\n' "$new"
