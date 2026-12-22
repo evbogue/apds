@@ -10,6 +10,8 @@ import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSig
 import { base64Encode, decodeHash, maxManifest, recordAuthor, validateManifest } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
 
+import { publishingProfile } from './social-store.mjs'
+
 export const gitEnv = Object.fromEntries(
   Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))
 )
@@ -289,17 +291,19 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       ? { format: incrementalBundleFormat, id: bundleId, baseCommit: candidateBase }
       : { format: fullBundleFormat, id: bundleId }
 
+    // Updates and receipts carry the writer's profile, even when someone else pushed.
+    const profile = await publishingProfile(root, identity.author)
     const repoId = previous?.repoId ??
-      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref })
+      await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref }, '', profile)
     const pushId = push && await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-push-receipt', repo: { format: 'anproto', id: repoId }, ...push
-    })
+    }, '', profile)
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: descriptor,
       previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
       mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
-    })
+    }, '', profile)
     const selection = { repoId, ref, updateId, policyId: previous?.policyId }
     await materialize(root, selection, work)
     const current = readState(root, 'selected.json')

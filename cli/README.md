@@ -437,6 +437,13 @@ Leave out `--avatar` to keep the current photo or use `--remove-avatar` to
 remove it. Valid signed profiles are published immediately. A synced node
 can fetch and verify an avatar on demand.
 
+Use the same data directory and signing identity for profile setup, posts,
+and Git pushes. New CLI posts and replies carry the verified display name and
+avatar in the signed front matter. Git updates and push receipts carry the
+writer’s profile, while push announcements and companion posts carry the
+pusher’s profile. Repository creation keeps `name` for the repository label
+and uses `authorName` for the signer’s display name.
+
 ## Exchange social messages with Wiredove
 
 ```sh

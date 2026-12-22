@@ -137,9 +137,11 @@ function validateFields(fields) {
   return fields
 }
 
-export async function createGitRecord(identity, fields, body = '') {
+export async function createGitRecord(identity, fields, body = '', { name, image } = {}) {
   validateFields(fields)
-  return createMessage(identity, fields, body)
+  // Git clients use a repository record's name as the repository label.
+  const attribution = fields.type === 'git-repo' ? { authorName: name } : { name }
+  return createMessage(identity, { ...attribution, image, ...fields }, body)
 }
 
 export async function verifyGitRecord(record, author) {

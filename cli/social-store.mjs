@@ -8,12 +8,22 @@ export async function publishingContext(root, author, replyTo, { publicFeed } = 
   const feed = publicFeed ?? await readFeed(root)
   const local = await readLocalAuthorRecords(root, author)
   const context = [...new Map([...feed, ...local].map(post => [post.id, post])).values()]
-  const authored = context.filter(post => post.author === author && post.wiredove)
-    .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  const displayName = authored.find(post => typeof post.name === 'string')?.name
-  const image = authored.find(post => typeof post.image === 'string')?.image
-  return { previous: authorHead(context, author)?.id, name: displayName, image,
+  return { previous: authorHead(context, author)?.id, ...signedProfile(context, author),
     replyAuthor: feed.find(post => post.id === replyTo)?.author }
+}
+
+function signedProfile(posts, author) {
+  const authored = posts.filter(post => post.author === author && post.wiredove)
+    .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  return {
+    name: authored.find(post => typeof post.name === 'string')?.name,
+    image: authored.find(post => typeof post.image === 'string')?.image
+  }
+}
+
+export async function publishingProfile(root, author) {
+  const [records, local] = await Promise.all([listVerifiedPosts(root, author), readLocalAuthorRecords(root, author)])
+  return signedProfile([...records.map(({ post }) => post), ...local], author)
 }
 
 async function composePost(root, identity, text, replyTo) {

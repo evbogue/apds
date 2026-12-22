@@ -23,7 +23,7 @@ import { pushAuth, pushWithIdentity } from './push-auth.mjs'
 import { receivePush } from './receive.mjs'
 import { receivePost } from './post-http.mjs'
 import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
-import { publishingContext, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
+import { publishingContext, publishingProfile, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
 import { createPost, verifySocialRecord } from './social.mjs'
 import { describeMedia, mediaMime, requireMediaBudget, uploadMedia } from './media.mjs'
 import { isPostMediaUpload, mediaStore } from './media-store.mjs'
@@ -1171,7 +1171,8 @@ async function main() {
     }
     requireThat(values.url, '--url is required')
     const branch = values.branch ?? 'main'
-    const pushed = await pushWithIdentity(identity, values.url, values.source, branch)
+    const profile = await publishingProfile(root, identity.author)
+    const pushed = await pushWithIdentity(identity, values.url, values.source, branch, profile)
     if (pushed) {
       const { commit, repoId, origin, branch, subject } = pushed
       const target = new URL(origin)
