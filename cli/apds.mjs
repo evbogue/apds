@@ -24,7 +24,8 @@ import { receivePush } from './receive.mjs'
 import { receivePost } from './post-http.mjs'
 import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
 import { publishingContext, publishingProfile, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
-import { createPost, verifySocialRecord } from './social.mjs'
+import { createMessage } from './wiredove-content.mjs'
+import { createPost, verifySocialRecord, validInteraction } from './social.mjs'
 import { describeMedia, mediaMime, requireMediaBudget, uploadMedia, uploadWiredoveMedia } from './media.mjs'
 import { isPostMediaUpload, mediaStore } from './media-store.mjs'
 import { avatarPath, createProfile, describeAvatar, maxAvatarBytes, selectProfiles, sendProfile, verifyProfile } from './profile.mjs'
@@ -65,6 +66,8 @@ const help = `Usage:
   apds sync    --data DIR --trystero-room ROOM --trystero-repo ID [--peer WS_URL ...]
   apds serve   --data DIR --trystero-room ROOM [--trystero-repo ID] [--peer WS_URL ...] [--sync-interval SECONDS]
   apds identity --data DIR
+  apds post    --data DIR --target POST_ID (--reaction EMOJI | --repost) [--undo] [--url NODE_URL]
+  apds post    --data DIR --target POST_ID --quote --text TEXT [--url NODE_URL]
   apds post    --data DIR [--text TEXT] [--media FILE] [--reply-to POST_ID] [--url NODE_URL]
   apds post    --data DIR --id POST_ID --url NODE_URL
   apds media   --data DIR --id POST_ID [--index 1]
@@ -860,6 +863,11 @@ async function main() {
   if (command === 'post') {
     options.text = { type: 'string' }
     options.media = { type: 'string', multiple: true }
+    options.target = { type: 'string' }
+    options.reaction = { type: 'string' }
+    options.repost = { type: 'boolean' }
+    options.quote = { type: 'boolean' }
+    options.undo = { type: 'boolean' }
     options['reply-to'] = { type: 'string' }
     options.id = { type: 'string' }
     options.url = { type: 'string' }
@@ -1128,8 +1136,17 @@ async function main() {
     const retry = values.id !== undefined
     const paths = values.media ?? []
     requireThat(paths.length <= 4, 'Choose up to four attachments')
+    const kinds = ['reaction', 'repost', 'quote'].filter(key => values[key] !== undefined)
+    const type = kinds[0]
+    const interaction = { type, target: values.target, emoji: values.reaction,
+      active: type === 'quote' ? undefined : !values.undo }
+    if (type || values.target !== undefined || values.undo) {
+      requireThat(kinds.length === 1 && !retry && !paths.length && values['reply-to'] === undefined &&
+        !(type === 'quote' && values.undo) && validInteraction({ ...interaction, body: values.text ?? '' }),
+      'Use --target ID with --reaction EMOJI or --repost (optionally --undo), or --quote --text TEXT')
+    }
     requireThat(retry ? values.url && values.text === undefined && values['reply-to'] === undefined && !paths.length
-      : values.text !== undefined || paths.length, 'Supply --text or --media, or --id with --url to retry')
+      : type || values.text !== undefined || paths.length, 'Supply --text or --media, or --id with --url to retry')
     const remote = values.url === undefined ? null : new URL(values.url)
     requireThat(!remote || ((remote.protocol === 'https:' ||
       (remote.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(remote.hostname))) &&
@@ -1139,7 +1156,12 @@ async function main() {
     const identity = await loadIdentity(root)
     const local = mediaStore(root, remote?.origin)
     let id = values.id
-    if (paths.length) {
+    if (type) {
+      const { previous, name, image } = await publishingContext(root, identity.author)
+      const record = await createMessage(identity, { previous, name, image, ...interaction }, values.text ?? '')
+      await stagePost(root, record)
+      id = record.id
+    } else if (paths.length) {
       const files = [], attachments = []
       for (const path of paths) {
         const file = await openAsBlob(path)

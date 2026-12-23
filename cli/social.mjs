@@ -3,6 +3,18 @@ import { profileMessage } from './profile.mjs'
 import { createMessage, isProfileMessage, readMessage } from './wiredove-content.mjs'
 import { validateMediaList } from './media.mjs'
 
+// Only call after verifying the envelope. Base64 padding bits must be zero.
+const singleEmoji = new RegExp('^\\p{RGI_Emoji}$', 'v')
+export function validInteraction(p) {
+  if (typeof p?.target !== 'string' || !/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(p.target)
+    || ['reply','replyHash','replyto','replyTo','edit','andfs','blob','anbot_media','media_url','mime','media_size','media_name'].some(k => Object.hasOwn(p,k))) return false
+  if (p.type === 'quote') return typeof p.body === 'string' && !!p.body.trim() && p.active === undefined && p.emoji === undefined
+  if (typeof p.active !== 'boolean' || p.body !== '') return false
+  if (p.type === 'repost') return p.emoji === undefined
+  return p.type === 'reaction' && typeof p.emoji === 'string' && p.emoji.length <= 32 &&
+    singleEmoji.test(p.emoji)
+}
+
 export async function verifySocialRecord(record) {
   return verifyWiredoveRecord(record)
 }
@@ -30,6 +42,11 @@ export async function verifyWiredoveRecord(record) {
   const { parsed, ...message } = await readMessage(record)
   requireThat(!String(parsed.type ?? '').startsWith('git-'), 'Expected a social message')
   if (isProfileMessage({ parsed })) return profileMessage(message, parsed)
+  if (['reaction', 'repost', 'quote'].includes(parsed.type)) {
+    requireThat(validInteraction(parsed), 'Invalid social interaction')
+    return { ...message, type: parsed.type, target: parsed.target, active: parsed.active,
+      emoji: parsed.emoji, text: parsed.body, markdown: parsed.body, name: parsed.name, image: parsed.image }
+  }
   const nativeMedia = parsed.andfs ? [{
     id: parsed.andfs, mime: parsed.mime, size: parsed.media_size, name: parsed.media_name
   }] : undefined
