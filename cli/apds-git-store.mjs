@@ -53,11 +53,24 @@ export function apdsGitStore(origin) {
   async function *publicRecords(repo) {
     let cursor
     while (true) {
-      const page = await readRecordSyncPage(async params => {
-        const response = await request('/records/sync?' + params)
-        requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
-        return response.json()
-      }, cursor, { repo })
+      let page
+      for (let attempt = 0; ; attempt++) {
+        let inventoryChanged = false
+        try {
+          page = await readRecordSyncPage(async params => {
+            const response = await request('/records/sync?' + params)
+            requireThat(response.ok, 'APDS record inventory failed: HTTP ' + response.status)
+            const body = await response.json()
+            inventoryChanged ||= body.inventoryChanged === true
+            return body
+          }, cursor, { repo })
+          break
+        } catch (error) {
+          // Only the loopback APDS may report that it repaired its own index.
+          // Keep the last accepted cursor and never admit a partial batch.
+          if (attempt || !inventoryChanged) throw error
+        }
+      }
       yield* page.records
       if (!page.more) return
       cursor = page.cursor
