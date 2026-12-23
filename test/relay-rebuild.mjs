@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -269,4 +269,36 @@ test('image reconciliation survives restart and stores verified blocks and metad
   assert.equal(metadata.mime, 'image/png')
   assert.equal(metadata.media_size, bytes.length)
   assert.equal((await status()).pending, 0)
+})
+
+test('exact reads repair a stale local inventory generation without accepting wrong bytes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-stale-inventory-'))
+  const relay = await launch(t, { ...process.env, APDS_DATA_DIR: dir, APDS_PORT: '0' })
+  t.after(async () => { await relay.stop(); await rm(dir, { recursive: true, force: true }) })
+  const key = await an.gen()
+  const original = await record(key, 'Original record for disk recovery')
+  const other = await record(key, 'Another record survives recovery')
+  await publish(relay, [original.body, original.signature, other.body, other.signature], 1)
+  const id = await an.hash(original.signature)
+  const second = await an.hash(other.signature)
+  const request = async params => {
+    const response = await fetch(relay.http + '/records/sync?' + params)
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  const full = await readRecordSyncPage(request)
+  assert.ok(full.records.some(item => item.id === id))
+  const disk = join(dir, Buffer.from(id).toString('hex'))
+  const saved = await readFile(disk)
+  await writeFile(disk, other.signature)
+  await assert.rejects(readRecordSyncPage(request), /Incomplete APDS record sync batch/)
+  const repaired = await readRecordSyncPage(request, full.cursor)
+  assert.equal(repaired.reset, true)
+  assert.deepEqual(repaired.records.map(item => item.id), [second])
+  await writeFile(disk, saved)
+  const restored = await request(new URLSearchParams({ id }))
+  assert.deepEqual(restored.records, [{ id, signature: original.signature, content: original.body }])
+  const resumed = await readRecordSyncPage(request, repaired.cursor)
+  assert.equal(resumed.reset, false)
+  assert.deepEqual(resumed.records.map(item => item.id), [id])
 })

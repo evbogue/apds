@@ -239,7 +239,7 @@ verified byte counts. These are local observations, not a peer-wide receipt.
 
 Verified signatures can arrive before their bodies. APDS keeps them pending by
 body digest and attaches the body when its matching bytes arrive. Pending
-signatures remain available through legacy gossip; `/records` lists only
+signatures remain available through legacy gossip; `/records/sync` lists only
 complete records. Duplicate deliveries do not add duplicate records.
 
 Keep private data outside these public record and block interfaces.
