@@ -56,9 +56,6 @@ For new signed social posts and replies, repeat the author's current display
 `name` and avatar `image` reference when known. APDS relays and retries keep
 the original signed bytes.
 
-See the [record verification and feed polling work order](RECORD_VERIFICATION_WORK_ORDER.md)
-for the shared verifier and benchmark handoff.
-
 ## Relay runtime support
 
 The standalone relay runs on Deno and Node. Both launchers use the same
