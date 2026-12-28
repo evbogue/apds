@@ -6,8 +6,13 @@ import { readRecordSyncPage } from './lib/record-sync.js'
 
 export const isStaticAsset = path => /^\/(?:index\.html|[\w-]+\.js|lib\/[\w.-]+\.js|(?:share|events)\/(?:assets\/)?[\w.-]+\.(?:html|js|css|png))$/.test(path === '/' ? '/index.html' : path)
 
-export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip, openSignature }) {
+export async function createRelay({ apds, namespace = 'apdsv1', store, privateStore, serveStatic, gitGossip, openSignature, deleteRequests = [] }) {
   await apds.start(namespace, store, privateStore, openSignature)
+  const deleted = new Set(deleteRequests.flatMap(request => request.ids))
+  if (deleted.size) {
+    const { removed } = await apds.forget(deleted)
+    console.log(`[delete requests] deleted ${removed} of ${deleted.size} listed records`)
+  }
 
   if (!await apds.pubkey()) {
     const keypair = await apds.generate()
@@ -132,6 +137,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
   const handleIncomingMessage = async (msg, send, logger = () => {}, sender = null) => {
     if (isHash(msg)) {
       logger(`[gossip] recv hash ${msg}`)
+      if (deleted.has(msg)) return
       const latest = await apds.getLatest(msg)
       if (latest) { send(latest.sig) }
       const got = await apds.getPublic(msg)
@@ -282,8 +288,18 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
     }
   }
 
+  const serveDeleteRequests = request => {
+    if (new URL(request.url).pathname !== '/delete-requests') return null
+    if (request.method !== 'GET') return new Response(null, { status: 405, headers: { allow: 'GET' } })
+    return Response.json({ version: 1, requests: deleteRequests }, {
+      headers: { 'access-control-allow-origin': '*', 'cache-control': 'no-store' },
+    })
+  }
+
   const handle = async (request, upgrade) => {
     try {
+      const requests = serveDeleteRequests(request)
+      if (requests) return requests
       return await handleHttpGossip(request) ?? await serveBlob(request)
         ?? upgrade?.() ?? await directory(request)
     } catch (error) {
@@ -317,6 +333,7 @@ export async function createRelay({ apds, namespace = 'apdsv1', store, privateSt
       }
       const held = new Set(await apds.getHashLog())
       const hasRecord = async id => {
+        if (deleted.has(id)) return true
         if (!held.has(id)) return false
         const sig = await apds.get(id)
         if (typeof sig !== 'string') return false

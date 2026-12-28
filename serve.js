@@ -1,13 +1,16 @@
 import { serveFile } from 'https://deno.land/std@0.224.0/http/file_server.ts'
 import { apds } from './apds.js'
 import { createRelay, connectPeer, isStaticAsset } from './relay-server.js'
+import { parseDeleteRequests } from './lib/delete-requests.js'
 
 const env = name => Deno.permissions.querySync({ name: 'env', variable: name }).state === 'granted'
   ? Deno.env.get(name)
   : undefined
 
+const deleteRequests = env('APDS_DELETE_REQUESTS')
 const relay = await createRelay({
   apds,
+  deleteRequests: deleteRequests ? parseDeleteRequests(await Deno.readTextFile(deleteRequests)) : [],
   namespace: env('APDS_NAMESPACE') || 'apdsv1',
   serveStatic: (request, file = new URL(request.url).pathname) => {
     if (file === '/') file = '/index.html'

@@ -322,6 +322,8 @@ apds.compose = async (content, metadata = {}) => {
 }
 
 const storeContent = async (data, hash) => {
+  // Gossip also stores a signature as a plain blob before adding it.
+  if (forgotten.has(hash)) return false
   const stored = await db.get(hash)
   const written = stored !== data
   if (written) {
@@ -369,6 +371,11 @@ apds.rm = async (key) => {
 async function commitRecord(signature, inspected, content) {
   const { id, opened } = inspected
   const contentHash = opened.slice(13)
+  if (forgotten.has(id)) {
+    // Gossip can deliver the body before the signature that identifies it.
+    await removeUnusedBodies([contentHash])
+    return { id, written: false, added: false, contentHash, contentWritten: false, missingBody: false }
+  }
   let contentWritten = false
   if (content !== undefined) {
     if (typeof content !== 'string' || await apds.hash(content) !== contentHash) {
@@ -411,6 +418,45 @@ apds.ingest = data => serialize(async () => {
 apds.add = signature => serialize(async () => {
   const inspected = await apds.inspectRecord(signature)
   if (inspected && (await commitRecord(signature, inspected)).added) return true
+})
+
+// Records this node agreed to delete. Later deliveries are refused until the
+// process restarts, so callers keep the list and pass it again after start.
+const forgotten = new Set()
+apds.isForgotten = id => forgotten.has(id)
+
+// Identical bodies share one blob. Keep it while another record needs it.
+const removeUnusedBodies = async digests => {
+  if (sort) await rebuildOpenedLog()
+  const used = new Set(openedLog.map(entry => entry.opened?.substring(13)))
+  for (const digest of digests) if (!used.has(digest)) await db.rm(digest)
+}
+
+apds.forget = ids => serialize(async () => {
+  const targets = new Set([...ids].filter(isDigest))
+  const bodies = new Set()
+  let removed = 0
+  for (const id of targets) {
+    forgotten.add(id)
+    const signature = await db.get(id)
+    if (signature === undefined) continue
+    const inspected = await apds.inspectRecord(signature, id)
+    if (inspected) bodies.add(inspected.opened.substring(13))
+    await db.rm(id)
+    removed++
+  }
+  if (!removed && !hashLog.some(id => targets.has(id))) return { removed }
+
+  revision++
+  hashLog = hashLog.filter(id => !targets.has(id))
+  openedLog = openedLog.filter(entry => !targets.has(entry.hash))
+  for (const id of targets) verified.delete(id)
+  reindexPending()
+  await removeUnusedBodies(bodies)
+  await db.put('hashlog', JSON.stringify(hashLog))
+  await db.put('openedlog', JSON.stringify(openedLog))
+  recordReset++
+  return { removed }
 })
 
 apds.purgeAuthor = author => serialize(async () => {

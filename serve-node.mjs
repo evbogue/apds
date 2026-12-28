@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { verifyGitRecord } from './cli/git-records.mjs'
 import { createServer } from 'node:http'
-import { createReadStream, statfsSync } from 'node:fs'
+import { createReadStream, readFileSync, statfsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -11,6 +11,7 @@ import { apds } from './apds.js'
 import { createRelay, connectPeer, isStaticAsset } from './relay-server.js'
 import { createGitGossip } from './lib/git-gossip.mjs'
 import { attachGitPeer } from './lib/git-peer.mjs'
+import { parseDeleteRequests } from './lib/delete-requests.js'
 import { openAndfsBlocks } from './lib/andfs-blocks.mjs'
 import { openMediaMetadata } from './lib/media-metadata.mjs'
 import { openRecordInventory } from './lib/record-inventory.mjs'
@@ -74,7 +75,9 @@ async function openSignature(envelope) {
   return String(timestamp).padStart(13, '0') + contentHash
 }
 
-const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip, openSignature })
+const { APDS_DELETE_REQUESTS } = process.env
+const deleteRequests = APDS_DELETE_REQUESTS ? parseDeleteRequests(readFileSync(APDS_DELETE_REQUESTS, 'utf8')) : []
+const relay = await createRelay({ apds, serveStatic, store, privateStore, gitGossip, openSignature, deleteRequests })
 // Only remember updates admitted by the loopback writer. Reannounce the
 // original signed tip on the configured outbound connection, never to
 // arbitrary connecting browsers. Peers request dependencies normally.

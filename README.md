@@ -91,6 +91,30 @@ in both connection directions, missing blobs, HTTP reads, and a Node
 restart. Production remains on Deno. Historical-state import and Wiredove
 acceptance are pending.
 
+### Delete requests
+
+Signed records cannot be recalled, but a relay can delete its own copies and
+ask readers to do the same. Set `APDS_DELETE_REQUESTS` to a JSON file and
+restart the relay:
+
+```json
+{ "requests": [{ "reason": "Accidental test posts.", "ids": ["<44-character record ID>"] }] }
+```
+
+At startup the relay permanently deletes those records from its store. It
+refuses them from gossip, replication and `POST /records` (410) while they
+are listed. A body shared with another record is kept, and AndFS media is
+never removed. `GET /delete-requests` publishes the list. It has no write
+route, and a malformed file stops startup.
+
+The request is advisory. Apps ask their reader first, and other relays keep
+their copies unless their operator lists the same IDs. Removing an ID lets
+the relay accept the record again from a peer that still has it. Back up any
+record you may want to restore.
+
+[`delete-requests.json`](delete-requests.json) lists the test posts
+published by accident on December 27, 2026.
+
 ## Blob retrieval over HTTP (`blobs.js`)
 
 `createBlobHandler` exposes the local blob store over HTTP so any host
