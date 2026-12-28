@@ -257,7 +257,10 @@ jobs and the verified block store. The relay can retry using connected
 gossip sockets and the HTTP(S) origins listed in `APDS_BLOCK_ORIGINS`
 (comma-separated). Configure one origin per backing store. Loopback
 clients can enqueue a known hash using `POST /andfs/blocks/<hash>`;
-a verified block write clears the job. The older Git transfer and media
+a verified block write clears the job. The relay copies attachments of any
+AndFS size (up to 4 GiB each), in short slices so that a long video does not
+delay smaller files. `APDS_MEDIA_QUOTA_BYTES` limits the total and defaults
+to 10 GiB. Copying also stops while the disk has under 2 GiB free. The older Git transfer and media
 metadata stores retain the context needed to verify bundles and media.
 The Git reader advances its ref only after materializing the signed commit.
 Run `node cli/test/block-queue-failover.mjs` to exercise WebSocket and

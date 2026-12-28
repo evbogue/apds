@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { verifyGitRecord } from './cli/git-records.mjs'
 import { createServer } from 'node:http'
-import { createReadStream } from 'node:fs'
+import { createReadStream, statfsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -56,7 +56,14 @@ const andfsBlocks = openAndfsBlocks(APDS_DATA_DIR, {
 const media = openMediaMetadata(APDS_DATA_DIR, andfsBlocks)
 const repositories = (process.env.APDS_GIT_REPOS ?? '').split(',').map(value => value.trim()).filter(Boolean)
 if (repositories.some(id => !/^[A-Za-z0-9_-]{43}$/.test(id))) throw Error('APDS_GIT_REPOS requires full repository IDs')
-const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories, media,
+const mediaQuota = Number(process.env.APDS_MEDIA_QUOTA_BYTES || 10 * 1024 ** 3)
+if (!Number.isSafeInteger(mediaQuota) || mediaQuota < 1) throw Error('APDS_MEDIA_QUOTA_BYTES must be a positive byte count')
+const gitGossip = createGitGossip({ apds, blocks: andfsBlocks, repositories, media, mediaQuota,
+  // Leave the disk usable: replicated media never takes the last 2 GiB.
+  hasSpace(size) {
+    const { bavail, bsize } = statfsSync(APDS_DATA_DIR)
+    return bavail * bsize - size >= 2 * 1024 ** 3
+  },
   gitJobs: openDirectoryStore(join(APDS_DATA_DIR, 'git-transfers')),
   imageJobs: openDirectoryStore(join(APDS_DATA_DIR, 'image-reconciliation')) })
 const store = openRelayStore(APDS_DATA_DIR)

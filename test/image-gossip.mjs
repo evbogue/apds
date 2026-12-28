@@ -81,3 +81,66 @@ test('signed audio attachments use the shared AndFS block queue', async t => {
   assert.deepEqual(saved, { andfs: id, author, mime: 'audio/ogg', media_size: data.length })
   assert.deepEqual(await readdir(join(dir, 'block-queue')), [])
 })
+
+test('a long video copies in resumable slices and its poster is replicated first', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-video-slices-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const hash = bytes => createHash('sha256').update(bytes).digest('base64url')
+  const size = 256 * 1024
+  const served = new Map()
+  const add = chunks => {
+    for (const chunk of chunks) served.set(hash(chunk), chunk)
+    const manifest = Buffer.from(JSON.stringify({ andfs: 1, chunkSize: size,
+      size: chunks.reduce((sum, chunk) => sum + chunk.length, 0), chunks: chunks.map(hash) }))
+    served.set(hash(manifest), manifest)
+    return hash(manifest)
+  }
+  // More chunks than the previous 16 KiB manifest limit could describe.
+  const repeated = Buffer.alloc(size, 7)
+  const video = add([Buffer.concat([Buffer.from('\0\0\0\x14ftypqt  '), Buffer.alloc(size - 12)]),
+    ...Array(398).fill(repeated), Buffer.from('last chunk')])
+  const poster = add([Buffer.from([255, 216, 255, 1])])
+  const mediaSize = 399 * size + 10
+  const apds = {
+    ensureOpenLog: async () => {},
+    query: async () => [{ hash: 'video-record', author: Buffer.alloc(32).toString('base64'), text: 'fixture' }],
+    parseYaml: async () => ({ andfs: video, mime: 'video/quicktime', media_size: mediaSize, poster: '/#' + poster }),
+  }
+  const saved = []
+  const create = options => createGitGossip({ apds, blocks: openAndfsBlocks(dir), repositories: [], mediaSliceMs: 0,
+    media: async request => { saved.push(await request.json()); return new Response(null, { status: 201 }) },
+    imageJobs: openDirectoryStore(join(dir, 'jobs')), ...options })
+  let gossip = create()
+  const peer = { readyState: 1, send(frame) {
+    const id = Buffer.from(frame).toString('ascii', 6, 49)
+    queueMicrotask(() => void gossip.receive(Buffer.concat([Buffer.from('AFS1BK' + id), served.get(id)]), peer))
+  } }
+  await gossip.scanImages([peer])
+  await gossip.scanImages([peer])
+  assert.deepEqual(saved.map(row => row.andfs), [poster])
+  assert.equal(gossip.imageStatus().pending, 1)
+  // A restarted relay continues from its saved position.
+  gossip = create({ mediaSliceMs: 60000 })
+  await gossip.scanImages([peer])
+  assert.deepEqual(saved[1], { andfs: video, author: Buffer.alloc(32).toString('base64'), mime: 'video/quicktime', media_size: mediaSize })
+  assert.equal(gossip.imageStatus().pending, 0)
+})
+
+test('media beyond the quota or free disk space stays pending', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'apds-video-quota-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const data = Buffer.from('OggS fixture')
+  const hash = bytes => createHash('sha256').update(bytes).digest('base64url')
+  const manifest = Buffer.from(JSON.stringify({ andfs: 1, chunkSize: 256 * 1024, size: data.length, chunks: [hash(data)] }))
+  const id = hash(manifest)
+  for (const [name, options] of [['quota', { mediaQuota: 5 }], ['space', { hasSpace: () => false }]]) {
+    const blocks = openAndfsBlocks(join(dir, name))
+    await blocks(new Request('http://localhost/andfs/blocks/' + id, { method: 'PUT', body: manifest }), true)
+    const gossip = createGitGossip({ blocks, repositories: [], media: async () => assert.fail('must not store'),
+      apds: { ensureOpenLog: async () => {}, query: async () => [{ hash: 'r', author: Buffer.alloc(32).toString('base64'), text: 'x' }],
+        parseYaml: async () => ({ andfs: id, mime: 'audio/ogg', media_size: data.length }) },
+      imageJobs: openDirectoryStore(join(dir, name, 'jobs')), ...options })
+    await gossip.scanImages([{ readyState: 1, send() {} }])
+    assert.equal(gossip.imageStatus().retrying, 1)
+  }
+})

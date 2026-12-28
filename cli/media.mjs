@@ -7,7 +7,7 @@ export const maxPostMediaBytes = 64 * 1024 * 1024
 const types = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
   mp3: 'audio/mpeg', m4a: 'audio/mp4', oga: 'audio/ogg', ogg: 'audio/ogg',
-  wav: 'audio/wav', weba: 'audio/webm', mp4: 'video/mp4', ogv: 'video/ogg', webm: 'video/webm'
+  wav: 'audio/wav', weba: 'audio/webm', mp4: 'video/mp4', mov: 'video/quicktime', ogv: 'video/ogg', webm: 'video/webm'
 }
 export const mediaTypes = [...Object.values(types), 'audio/x-wav']
 
@@ -59,6 +59,8 @@ export function matchesMedia(bytes, mime) {
     case 'audio/mpeg': return word(0, 'ID3') || (bytes[0] === 255 && (bytes[1] & 0xe0) === 0xe0)
     case 'audio/mp4':
     case 'video/mp4': return word(4, 'ftyp')
+    // Older QuickTime files can start with another top-level atom.
+    case 'video/quicktime': return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some(atom => word(4, atom))
     case 'audio/ogg':
     case 'video/ogg': return word(0, 'OggS')
     case 'audio/webm':
