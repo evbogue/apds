@@ -116,11 +116,22 @@ commit bob "$scratch/b" Offline
 works as bob git -C "$scratch/b" push
 says 'is pending'
 before=$(update bob)
+journal="$scratch/bob/.local/state/apds-git/$repo/pending.json"
+node -e 'const j = require(process.argv[1]); require("node:assert/strict").deepEqual([j.updateId, j.confirmed], [process.argv[2], [true, false]])' "$journal" "$before"
+says 'Publication incomplete'
+# A newer commit must not replace the unconfirmed signed update.
+commit bob "$scratch/b" Newer
+refused as bob git -C "$scratch/b" push
+says 'Previous publication still pending'
+test "$(update bob)" = "$before" || fail 'pending update replaced'
+
 mv "$scratch/public.log" "$scratch/public-first.log"
 relay public "$public"
-works as bob git -C "$scratch/b" push
+works as bob git -C "$scratch/b" push origin HEAD~1:main
 says 'resending the saved update'
+test ! -f "$journal" || fail 'confirmed update still pending'
 test "$(update bob)" = "$before" || fail 'the update was signed again'
+works as bob git -C "$scratch/b" push
 works as alice git -C "$scratch/a" pull -q --ff-only
 same a b
 echo 'PASS: an offline push is delivered later with the same signed record'

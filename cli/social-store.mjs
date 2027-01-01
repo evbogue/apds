@@ -1,11 +1,12 @@
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { peekRecordType, verifyGitRecord } from './git-records.mjs'
 import { authorHead } from './wiredove-content.mjs'
 import { createPost, verifyPost, verifySocialRecord } from './social.mjs'
 import { createFsStore, listVerifiedPosts, parseJson, persist, readOptional, recordPath, requireThat, syncDirectory } from './storage.mjs'
 
 export async function publishingContext(root, author, replyTo, { publicFeed } = {}) {
-  const feed = publicFeed ?? await readFeed(root)
+  const feed = publicFeed ?? await signedAuthorMessages(root, author, replyTo)
   const local = await readLocalAuthorRecords(root, author)
   const context = [...new Map([...feed, ...local].map(post => [post.id, post])).values()]
   return { previous: authorHead(context, author)?.id, ...signedProfile(context, author),
@@ -21,9 +22,29 @@ function signedProfile(posts, author) {
   }
 }
 
+// Git updates predate a separate author link. Their top-level previous
+// belongs to the repository DAG, so never treat it as a social predecessor.
+async function signedAuthorMessages(root, author, replyTo) {
+  const messages = []
+  for await (const record of createFsStore(root).publicRecords()) {
+    if (!record.signature?.startsWith(author) && record.id !== replyTo) continue
+    try {
+      if (await peekRecordType(record.content) === 'git-update') {
+        const update = await verifyGitRecord(record, author)
+        if (update.body.type !== 'git-update') continue
+        messages.push({ ...update, previous: update.body.authorPrevious,
+          name: update.body.name, image: update.body.image })
+      } else {
+        messages.push(await verifySocialRecord(record))
+      }
+    } catch { /* Ignore unverified and unrelated inventory records. */ }
+  }
+  return messages
+}
+
 export async function publishingProfile(root, author) {
-  const [records, local] = await Promise.all([listVerifiedPosts(root, author), readLocalAuthorRecords(root, author)])
-  return signedProfile([...records.map(({ post }) => post), ...local], author)
+  const { previous, name, image } = await publishingContext(root, author)
+  return { authorPrevious: previous, name, image }
 }
 
 async function composePost(root, identity, text, replyTo) {

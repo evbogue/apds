@@ -302,6 +302,7 @@ export async function publish(root, identity, source, branch,
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: descriptor,
+      authorPrevious: profile.authorPrevious,
       previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
       mergeParents: mergeParents.length ? mergeParents : undefined, proposal
     }, '', profile)

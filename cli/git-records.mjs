@@ -77,6 +77,7 @@ function validateBundle(fields) {
 
 function validateFields(fields) {
   requireThat(fields?.anbot === 1 && typeof fields.type === 'string', 'Expected a Git record')
+  if (fields.authorPrevious !== undefined) requireThat(isHash(fields.authorPrevious), 'Invalid Git author predecessor')
   switch (fields.type) {
     case 'git-repo':
       requireThat(typeof fields.name === 'string' &&

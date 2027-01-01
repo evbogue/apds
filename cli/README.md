@@ -110,6 +110,29 @@ unless `ANBOT_APDS_ORIGIN` says otherwise. `ANPROTO_ANNOUNCE_IDENTITY` overrides
 - If two people push at the same moment while disconnected, `git fetch` shows the
   second head as `BRANCH-conflict-ID`. Merge it and push to join the two.
 
+### Verify publication refs
+
+From an enrolled checkout such as ANapp or APDS, run
+`node /path/to/apds/cli/git-publication-status.mjs`. The command compares the
+current branch's HEAD against live refs on anproto.com, GitHub (the `github`
+remote when present, otherwise `origin`), and `ssb`. It also checks for the Git
+helper's local pending marker for that ANProto repository.
+
+Use `--json` for structured output. Exit status 0 means all three refs match
+and the pending marker is absent, with the exact signed update verified on
+local and public APDS against the repository, ref and commit. Use
+`--refs-only` to skip feed verification. Exit status 1 means verification is
+incomplete and the output identifies mismatched or missing refs, query
+failures, and pending state. The command is read-only. The check uses
+the local helper selection and requires an accessible local relay.
+
+New CLI Git updates sign `authorPrevious` when the writer has a verified
+predecessor. The existing `previous` field continues to link repository
+updates across writers. The CLI considers both social messages and Git
+updates when finding the next author link. Old signatures remain unchanged.
+The helper journals the signed update ID before peer delivery. If a peer
+remains pending, retry with `git push` before publishing newer work.
+
 ### Empty repositories and delegated first pushes
 
 Create an empty repository under the owner's existing CLI identity, then grant

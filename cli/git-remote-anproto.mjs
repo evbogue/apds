@@ -99,26 +99,45 @@ async function sync() {
 
 // Send the selected update. Retries repeat the saved signed record.
 async function deliver({ repoId, updateId, commit }) {
+  const { author, body } = await readSignedGitRecord(store, updateId)
+  requireThat(body.type === 'git-update' && body.repo.id === repoId && body.commit === commit,
+    'Pending Git update does not match the repository and commit')
+  const journal = { repoId, updateId, commit, author, attemptedAt: Date.now() }
+  // Keep the exact signed ID even if another fetch changes selected.json.
+  persist(root, 'pending.json', JSON.stringify(journal), true)
   const results = await replicateToPeers(root, peers, [repoId, updateId], repoId, updateId)
   for (const { peer, confirmed, error } of results) {
     note(confirmed ? `${peer} has ${commit.slice(0, 7)}` : `${peer} is pending: ${error}`)
   }
   if (results.every(result => result.confirmed)) rmSync(pendingFile, { force: true })
+  else {
+    // Store peer positions only. Remote URLs can contain credentials.
+    journal.confirmed = results.map(result => result.confirmed)
+    persist(root, 'pending.json', JSON.stringify(journal), true)
+    note('Publication incomplete. Run git push again to resend this signed update.')
+  }
 }
 
 async function retryPending() {
   const bytes = readOptional(pendingFile)
   if (!bytes) return
-  const { commit, previous } = parseJson(bytes)
-  const selection = await store.getSelection()
-  if (!selection?.updateId || selection.updateId === previous ||
-      (await readSignedGitRecord(store, selection.updateId)).body.commit !== commit) {
-    // Nothing was signed, or later work already includes it.
-    rmSync(pendingFile, { force: true })
-    return
+  const pending = parseJson(bytes)
+  const { commit, previous } = pending
+  let { updateId } = pending
+  if (updateId) {
+    requireThat(pending.repoId === repoId, 'Pending publication belongs to a different repository')
+  } else {
+    // Migrate a pre-signing marker from an interrupted or older helper.
+    const selection = await store.getSelection()
+    if (selection?.updateId === previous || (!selection?.updateId && !previous)) {
+      rmSync(pendingFile, { force: true })
+      return
+    }
+    updateId = selection?.updateId
+    requireThat(updateId, 'Cannot recover pending publication without a selected update')
   }
   note('resending the saved update for ' + commit.slice(0, 7))
-  await deliver({ repoId, updateId: selection.updateId, commit })
+  await deliver({ repoId, updateId, commit })
 }
 
 async function signer() {
@@ -142,6 +161,7 @@ async function push(spec) {
     const commit = git('rev-parse', '--verify', source + '^{commit}')
     requireThat(state.tips.every(tip => contains(commit, tip.commit)), 'fetch first, signed updates only move forward')
     if (!dryRun && (state.conflict || state.tips[0]?.commit !== commit)) {
+      requireThat(!readOptional(pendingFile), 'Previous publication still pending. Retry git push before signing a new update.')
       const { identity, path } = await signer()
       const { updateId } = state.selection
       persist(root, 'pending.json', JSON.stringify({ commit, previous: updateId }), true)
