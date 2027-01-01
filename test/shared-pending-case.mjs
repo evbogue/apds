@@ -99,3 +99,36 @@ const oversizedId = await an.hash(oversizedSig)
 check((await discovery('?id=' + encodeURIComponent(oversizedId))).records.length === 0, 'oversized envelope was served by bounded sync')
 check(await apds.get(oversizedId) === oversizedSig, 'oversized record was lost from raw storage')
 check((await discovery('?cursor=' + fresh.cursor)).ids.length === 0, 'discovery advertised an envelope too large to retrieve')
+
+const chainKeys = await an.gen()
+const chainAuthor = chainKeys.slice(0, 44)
+async function signChainRecord(fields) {
+  const body = await apds.createYaml(fields, '')
+  const digest = await apds.make(body)
+  const signature = await an.sign(digest, chainKeys)
+  await apds.add(signature)
+  return an.hash(signature)
+}
+const socialTip = await signChainRecord({ name: 'Chain author' })
+const separateTip = await signChainRecord({ name: 'Other author-chain branch' })
+const updateFields = {
+  type: 'git-update', anbot: 1, repo: { format: 'anproto', id: separateTip },
+  objectFormat: 'sha1', ref: 'refs/heads/master', commit: 'a'.repeat(40),
+  bundle: { id: Buffer.from(separateTip, 'base64').toString('base64url'), format: 'andfs-v1' },
+  previous: separateTip, authorPrevious: socialTip,
+}
+const gitTip = await signChainRecord(updateFields)
+await signChainRecord({ ...updateFields, authorPrevious: 'invalid' })
+async function chainTips(includeGit) {
+  const params = new URLSearchParams({ author: chainAuthor, ...(includeGit ? { includeGit: '1' } : {}) })
+  const response = await inventory(new Request('http://localhost/gossip/heads/v2?' + params), false)
+  const { authors } = await response.json()
+  return new Set(authors[0].heads.map(head => head.id))
+}
+const socialTips = await chainTips(false)
+check(socialTips.size === 2 && socialTips.has(socialTip) && socialTips.has(separateTip), 'social tips changed for legacy readers')
+const combinedTips = await chainTips(true)
+check(combinedTips.size === 2 && combinedTips.has(gitTip) && combinedTips.has(separateTip), 'combined tips must use the Git author predecessor')
+const successor = await signChainRecord({ name: 'Chain author', previous: gitTip })
+const nextTips = await chainTips(true)
+check(nextTips.size === 2 && nextTips.has(successor) && nextTips.has(separateTip), 'social successor did not consume Git tip')

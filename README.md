@@ -40,11 +40,19 @@ second durable inventory. Signed image and Git references resolve verified
 AndFS blocks through `/andfs/blocks/<hash>`. Git authorization and bundle
 materialization remain repository-specific, not separate post synchronization.
 
+For author recovery, `GET /gossip/heads/v2?author=<encoded-key>&includeGit=1`
+includes signed Git updates alongside social posts. Follow `authorPrevious`
+on a Git update and `previous` on a social post. A Git update’s `previous`
+tracks its repository history. Omitting the flag keeps social-only discovery.
+
 ## Command line
 
 APDS includes the relay and the agent CLI in one Node package. Install
 dependencies with `npm ci`, then run `npm link` to put `apds` on your PATH.
 You can also run `node cli/apds.mjs` directly from this checkout.
+From any enrolled checkout, use `git anproto-status` after linking to
+[verify the signed update and mirror refs](cli/README.md#verify-publication-refs).
+Add `--json` for automation.
 
 - `APDS_DATA_DIR=/path/to/relay apds relay` starts the Node relay.
 - `apds serve --data /path/to/identity` serves a selected Git repository read-only.
