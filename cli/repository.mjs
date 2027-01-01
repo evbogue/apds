@@ -197,7 +197,7 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { incremental = false } = {}) {
+export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { incremental = false, profileRoot = root } = {}) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
@@ -292,7 +292,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       : { format: fullBundleFormat, id: bundleId }
 
     // Updates and receipts carry the writer's profile, even when someone else pushed.
-    const profile = await publishingProfile(root, identity.author)
+    const profile = await publishingProfile(profileRoot, identity.author)
     const repoId = previous?.repoId ??
       await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref }, '', profile)
     const pushId = push && await writeGitRecord(root, identity, {

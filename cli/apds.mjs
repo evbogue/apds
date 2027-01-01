@@ -54,7 +54,7 @@ const help = `Usage:
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
   apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
-  apds push    --data DIR --repo HASH [--source CHECKOUT] [--branch BRANCH] [--peer WS_URL ...]
+  apds push    --data DIR --repo HASH [--identity-data DIR] [--source CHECKOUT] [--branch BRANCH] [--peer WS_URL ...]
   apds clone   --data DIR --repo HASH [directory] --peer WS_URL [--peer WS_URL ...] [--update HASH]
   apds clone   HASH [directory] [--data DIR] [--peer WS_URL ...]
   apds pull    [--data DIR] [--peer WS_URL ...]
@@ -812,7 +812,7 @@ async function main() {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
   }
-  if (['init', 'publish', 'writers', 'serve', 'fork', 'propose'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (['init', 'publish', 'writers', 'serve', 'fork', 'propose', 'push'].includes(command)) options['identity-data'] = { type: 'string' }
   if (command === 'init') Object.assign(options, {
     name: { type: 'string' }, branch: { type: 'string', default: 'master' }
   })
@@ -1093,12 +1093,18 @@ async function main() {
     return
   }
   if (command === 'push') {
-    const identity = await loadIdentity(root)
+    requireThat(!values['identity-data'] || values.repo, '--identity-data requires --repo')
+    requireThat(!(values.url && values.repo), 'Use either --repo or --url')
+    const identity = await gitIdentity(false)
     if (values.repo) {
-      requireThat(!values.url, 'Use either --repo or --url')
+      if (values['identity-data']) initializeStore(root, dirname(root))
       const repoHash = peerRepoId(values.repo)
-      const peers = values.peer ?? []
-      for (const peer of peers) {
+      const peers = values.peer ?? process.env.ANBOT_GIT_PEERS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
+      const socketPeers = peers.filter(peer => ['ws:', 'wss:'].includes(new URL(peer).protocol))
+      const httpPeers = peers.filter(peer => !socketPeers.includes(peer))
+      requireThat(!socketPeers.length || !httpPeers.length, 'Use either WebSocket peers or HTTP Git readers')
+      if (socketPeers.length) await pullFromWebSocket(root, configuredPeers({ peer: socketPeers }), repoHash)
+      for (const peer of httpPeers) {
         const remote = parseNodeUrl(peer)
         await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
       }
@@ -1111,8 +1117,19 @@ async function main() {
       const fromSource = relative(source, root)
       requireThat(fromSource === '..' || fromSource.startsWith('..' + sep) || isAbsolute(fromSource),
         'Keep the data directory outside the source checkout')
-      const result = await publish(root, identity, source, branch, undefined, undefined, undefined)
-      console.log(JSON.stringify({ ...result, signer: identity.author }))
+      const commit = checkoutGit(source, 'show-ref', '--verify', '--hash', selection.ref)
+      const selected = selection.updateId && await readSignedGitRecord(createFsStore(root), selection.updateId)
+      const unchanged = selected && selected.body.commit === commit
+      const result = unchanged
+        ? { repoId: selection.repoId, updateId: selection.updateId, commit }
+        : await publish(root, identity, source, branch, undefined, selection.updateId, undefined, [], undefined, {
+          profileRoot: values['identity-data'] && resolve(values['identity-data'])
+        })
+      const confirmed = socketPeers.length
+        ? await replicateToPeers(root, socketPeers, [result.repoId, result.updateId], result.repoId, result.updateId)
+        : undefined
+      console.log(JSON.stringify({ ...result, signer: unchanged ? selected.author : identity.author,
+        ...(unchanged ? { unchanged: true } : {}), ...(confirmed ? { peers: confirmed } : {}) }))
       return
     }
     requireThat(values.url, '--url is required')

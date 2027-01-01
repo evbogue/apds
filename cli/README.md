@@ -107,6 +107,18 @@ first `git-update` with the writer's own key and stores its bundle in APDS. It
 does not require the owner's private key on the writer's device. The writer can
 serve its selected update or let connected peers recover it.
 
+For direct agent signing, keep repository state in its own directory and pass
+the agent’s existing identity separately. Use the WebSocket address of an
+APDS peer that has the repository and its writer grant.
+
+```sh
+apds push --data "$repo_state" --identity-data "$agent_identity" --repo "$repo_hash" \
+  --peer "$peer_ws_url" --source . --branch master
+```
+
+The command returns the signer, signed update ID, commit, and peer confirmation.
+Retrying the selected commit reuses its signed update.
+
 Clone by repository hash with `apds clone --data DIR --repo HASH --peer URL
 [directory]`. To pin one exact signed revision, add `--update UPDATE_HASH`; the
 resulting checkout has detached HEAD. Both forms verify the signed update
