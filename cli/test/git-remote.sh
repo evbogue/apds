@@ -12,6 +12,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 fail() { echo "FAIL: $* (fixtures in $scratch)" >&2; exit 1; }
 relay() {
+  : >"$scratch/$1.log"
   env -u APDS_PEER APDS_DATA_DIR="$scratch/$1-relay" APDS_HOST=127.0.0.1 APDS_PORT="${2:-0}" node "$root/serve-node.mjs" >"$scratch/$1.log" 2>&1 &
   last_pid=$!
   pids="$pids $last_pid"

@@ -100,14 +100,14 @@ git -C "$scratch/source" -c user.name=Test -c user.email=test@example.invalid co
 fork_commit=$(git -C "$scratch/source" rev-parse HEAD)
 node "$cli" fork --data "$scratch/fork-node" --identity-data "$scratch/node" \
   --source "$scratch/source" --branch main --name peer-demo-fork \
-  --upstream "$repo" --upstream-update "$update" --upstream-commit "$commit" \
+  "--upstream=$repo" --upstream-update "$update" --upstream-commit "$commit" \
   --peer "ws://127.0.0.1:$peer_port" >"$scratch/forked"
 cat "$scratch/forked"
 fork_repo=$(node -e "process.stdout.write(Buffer.from(JSON.parse(require('fs').readFileSync(process.argv[1])).repoId,'base64').toString('base64url'))" "$scratch/forked")
 fork_update=$(node -e "process.stdout.write(JSON.parse(require('fs').readFileSync(process.argv[1])).updateId)" "$scratch/forked")
 node "$cli" propose --data "$scratch/fork-node" --identity-data "$scratch/node" \
-  --upstream "$repo" --upstream-update "$update" --upstream-commit "$commit" \
-  --fork "$fork_repo" --fork-update "$fork_update" --fork-commit "$fork_commit" \
+  "--upstream=$repo" --upstream-update "$update" --upstream-commit "$commit" \
+  "--fork=$fork_repo" --fork-update "$fork_update" --fork-commit "$fork_commit" \
   --peer "ws://127.0.0.1:$peer_port" >"$scratch/proposed"
 cat "$scratch/proposed"
 node -e "const r=JSON.parse(require('fs').readFileSync(process.argv[1]));if(!r.proposalId||!r.peers?.[0]?.confirmed)throw Error('proposal not confirmed')" "$scratch/proposed"

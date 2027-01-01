@@ -294,32 +294,48 @@ export async function withGitPeers(addresses, operation) {
 export async function pushToPeers(addresses, { records, blocks, bundleByUpdate, repo, update, ref, commit }) {
   requireThat(addresses?.length > 0 && addresses.length <= 16, 'Configure one to sixteen APDS peers')
   const byHash = new Map(blocks.map(block => [block.hash, block.bytes]))
-  const results = []
-  for (const address of addresses) {
+
+  async function announceAll(peer, batchRecords, pulled) {
+    for (let offset = 0; offset < batchRecords.length; offset += 16) {
+      const batch = batchRecords.slice(offset, offset + 16)
+      const bundles = batch.map(record => bundleByUpdate.get(record.id)).filter(Boolean)
+      const announced = await peer.announce(batch, byHash, bundles)
+      requireThat(Array.isArray(announced.announced) &&
+        batch.every(record => announced.announced.includes(record.id)),
+        'Peer did not announce every record')
+      pulled.push(...(announced.pulled ?? []))
+    }
+  }
+
+  async function push(address) {
     let peer
     try {
       peer = await openPeer(address)
+      // Most of a long history is usually there already. Send what the peer
+      // lacks, and everything when it still cannot confirm the commit.
+      let held = new Set()
+      try { held = new Set((await readPages(peer, { op: 'records', repo })).map(record => record.id)) }
+      catch { /* The peer does not hold this repository yet. */ }
       const pulled = []
-      for (let offset = 0; offset < records.length; offset += 16) {
-        const batch = records.slice(offset, offset + 16)
-        const bundles = batch.map(record => bundleByUpdate.get(record.id)).filter(Boolean)
-        const announced = await peer.announce(batch, byHash, bundles)
-        requireThat(Array.isArray(announced.announced) &&
-          batch.every(record => announced.announced.includes(record.id)),
-          'Peer did not announce every record')
-        pulled.push(...(announced.pulled ?? []))
+      const confirm = () => peer.sendJson({ op: 'confirm', repo, update, ref, commit })
+      await announceAll(peer, records.filter(record => !held.has(record.id)), pulled)
+      let confirmation = await confirm()
+      if (held.size && confirmation.confirmed !== true) {
+        await announceAll(peer, records, pulled)
+        confirmation = await confirm()
       }
-      const confirmation = await peer.sendJson({ op: 'confirm', repo, update, ref, commit })
       requireThat(confirmation.confirmed === true && confirmation.repo === repo &&
         confirmation.update === update && confirmation.ref === ref && confirmation.commit === commit,
       'Peer did not verify the exact Git ref: ' + (confirmation.missing ?? []).join(', '))
-      results.push({ peer: address, confirmed: true, ref, commit, bundle: confirmation.bundle, blocks: confirmation.blocks, pulled })
+      return { peer: address, confirmed: true, ref, commit, bundle: confirmation.bundle, blocks: confirmation.blocks, pulled }
     } catch (error) {
-      results.push({ peer: address, confirmed: false, error: error.message })
+      return { peer: address, confirmed: false, error: error.message }
     } finally {
       peer?.close()
     }
   }
+
+  const results = await Promise.all(addresses.map(push))
   requireThat(results.some(result => result.confirmed),
     'No peer confirmed replication of ' + update + ': ' +
     results.map(result => result.peer + ' (' + result.error + ')').join('; '))

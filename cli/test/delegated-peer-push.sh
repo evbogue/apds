@@ -8,6 +8,7 @@ cleanup() { for pid in $pids; do kill "$pid" 2>/dev/null || :; wait "$pid" 2>/de
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 for id in owner agent; do
+  : >"$scratch/$id.log"
   env -u APDS_PEER APDS_DATA_DIR="$scratch/$id-relay" APDS_HOST=127.0.0.1 APDS_PORT=0 node "$root/serve-node.mjs" >"$scratch/$id.log" 2>&1 &
   pids="$pids $!"
   for i in $(seq 1 100); do
@@ -32,14 +33,14 @@ node "$cli" identity --data "$scratch/ungranted" >/dev/null
 node "$cli" writers --data "$scratch/owner" --allow "$first" --allow "$second" >"$scratch/policy.json"
 export ANBOT_APDS_ORIGIN="$agent_origin" ANBOT_GIT_PEERS="$peer"
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m First
-if node "$cli" push --data "$scratch/ungranted" --repo "$repo" --source "$scratch/source" --branch main >"$scratch/ungranted.log" 2>&1; then
+if node "$cli" push --data "$scratch/ungranted" "--repo=$repo" --source "$scratch/source" --branch main >"$scratch/ungranted.log" 2>&1; then
   echo 'Ungranted signer advanced the repo' >&2; exit 1
 fi
 grep -q 'not a writer' "$scratch/ungranted.log"
-node "$cli" push --data "$scratch/first-repo" --identity-data "$scratch/first" --repo "$repo" --source "$scratch/source" --branch main >"$scratch/first.json"
-node "$cli" push --data "$scratch/first-repo" --identity-data "$scratch/first" --repo "$repo" --source "$scratch/source" --branch main >"$scratch/retry.json"
+node "$cli" push --data "$scratch/first-repo" --identity-data "$scratch/first" "--repo=$repo" --source "$scratch/source" --branch main >"$scratch/first.json"
+node "$cli" push --data "$scratch/first-repo" --identity-data "$scratch/first" "--repo=$repo" --source "$scratch/source" --branch main >"$scratch/retry.json"
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Second
-node "$cli" push --data "$scratch/second-repo" --identity-data "$scratch/second" --repo "$repo" --source "$scratch/source" --branch main >"$scratch/second.json"
+node "$cli" push --data "$scratch/second-repo" --identity-data "$scratch/second" "--repo=$repo" --source "$scratch/source" --branch main >"$scratch/second.json"
 node --input-type=module - "$root" "$scratch" "$owner_origin" "$first" "$second" <<'JS'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'

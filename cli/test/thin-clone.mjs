@@ -136,7 +136,7 @@ try {
     assert(size < 20000, 'An increment must hold only the changed objects, not ' + size + ' bytes')
   }
   const pushTo = () => apds(reader, 'push', '--data', join(scratch, 'agent-state'), '--identity-data', agent,
-    '--repo', bigRepo, '--source', big, '--branch', 'main', '--peer', writer.ws)
+    '--repo=' + bigRepo, '--source', big, '--branch', 'main', '--peer', writer.ws)
   await commit(big, 'direct push')
   const direct = await pushTo()
   assert.equal(direct.peers[0].confirmed, true)
@@ -151,7 +151,7 @@ try {
   const mergedPush = await pushTo()
   assert.equal(mergedPush.peers[0].confirmed, true)
   await increment(writer, mergedPush.updateId)
-  await apds(writer, 'sync', '--data', bigState, '--repo', bigRepo, '--peer', writer.ws)
+  await apds(writer, 'sync', '--data', bigState, '--repo=' + bigRepo, '--peer', writer.ws)
   const bigGateway = await service(port => [cli, 'serve', '--headless', '--enable-push', '--data', bigState, '--port', String(port)],
     () => ({ ANBOT_APDS_ORIGIN: writer.http }), '/sync/status')
   const served = await commit(big, 'writer push')
