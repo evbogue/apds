@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { bundlePayloadPlan, bundlePrerequisites, fullBundleFormat, incrementalBundleFormat, maxBundleIncrements } from '../git-bundles.mjs'
+import { chunkSize } from '../core.mjs'
 import { createGitRecord } from '../git-records.mjs'
 import { gitEnv, publish, repositoryAtUpdate } from '../repository.mjs'
 import { withGitPeers } from '../peer-git.mjs'
@@ -315,7 +316,7 @@ try {
   // Git declares an extra prerequisite when a merge joins a side branch forked
   // before the selected tip. The signed base contains it, so stay incremental.
   git(budgetSource, 'branch', 'side', budgetBase.commit)
-  await writeFile(join(budgetSource, 'fixture'), randomBytes(8192))
+  await writeFile(join(budgetSource, 'fixture'), randomBytes(chunkSize + 8192))
   git(budgetSource, 'add', 'fixture')
   git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     'commit', '-qm', 'large checkpoint')

@@ -107,6 +107,9 @@ unless `ANBOT_APDS_ORIGIN` says otherwise. `ANPROTO_ANNOUNCE_IDENTITY` overrides
   peers that were unreachable.
 - Each repository publishes one branch, and that branch only moves forward. The
   helper refuses other branches, deletions and rewritten history.
+- When writing a full checkpoint of at least one AndFS chunk, APDS tries a
+  compact Git pack in its private snapshot and keeps whichever bundle is
+  smaller. The checkpoint still contains the complete Git history for its ref.
 - If two people push at the same moment while disconnected, `git fetch` shows the
   second head as `BRANCH-conflict-ID`. Merge it and push to join the two.
 

@@ -7,7 +7,7 @@ import {
   recoverBundle, requireThat, storeBundle, writeGitRecord
 } from './storage.mjs'
 import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
-import { base64Encode, decodeHash, maxManifest, recordAuthor, validateManifest } from './core.mjs'
+import { base64Encode, chunkSize, decodeHash, maxManifest, recordAuthor, validateManifest } from './core.mjs'
 import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
 
 import { publishingProfile } from './social-store.mjs'
@@ -80,6 +80,25 @@ function prerequisitesWithin(repository, prerequisites, base) {
 
 function initBare(directory, repository) {
   git(directory, 'init', '--bare', '--template=', '--object-format=sha1', repository)
+}
+
+// Bundle creation usually reuses the pack encoding received during the fetch.
+// Repack only private snapshots, and keep the original bundle if compaction
+// fails or does not reduce the bytes a cold peer needs to fetch.
+function createFullBundle(snapshot, bundle, ref) {
+  git(snapshot, 'bundle', 'create', bundle, ref)
+  const originalBytes = statSync(bundle).size
+  if (originalBytes < chunkSize) return bundle
+  const compact = bundle + '.compact'
+  try {
+    git(snapshot, '-c', 'pack.compression=9', 'repack', '-q', '-a', '-d', '-F',
+      '--window=32', '--window-memory=64m', '--threads=2')
+    git(snapshot, 'bundle', 'create', compact, ref)
+    if (statSync(compact).size < originalBytes) return compact
+  } catch {
+    // The normal bundle was already created successfully.
+  }
+  return bundle
 }
 
 function readState(root, name) {
@@ -289,8 +308,8 @@ export async function publish(root, identity, source, branch,
         candidateBase = undefined
       }
     }
-    if (!candidateBase) git(snapshot, 'bundle', 'create', bundle, ref)
-    const bundleId = await storeBundle(root, bundle)
+    const payload = candidateBase ? bundle : createFullBundle(snapshot, bundle, ref)
+    const bundleId = await storeBundle(root, payload)
     const descriptor = candidateBase
       ? { format: incrementalBundleFormat, id: bundleId, baseCommit: candidateBase }
       : { format: fullBundleFormat, id: bundleId }
@@ -492,8 +511,7 @@ export async function prepareMergeAcceptance(root, repoHash, proposalId, verifie
       let id = readState(root, prepared)?.id
       if (!id) {
         const file = join(directory, 'acceptance.bundle')
-        git(bare, 'bundle', 'create', file, selected.ref)
-        id = await storeBundle(root, file)
+        id = await storeBundle(root, createFullBundle(bare, file, selected.ref))
         if (!persist(root, prepared, JSON.stringify({ id }))) ({ id } = readState(root, prepared))
       }
       fields.bundle = { format: fullBundleFormat, id }
