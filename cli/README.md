@@ -312,8 +312,10 @@ origin after the relay receives only the signed Git records.
 Trystero sync preserves the signing, moderation, local follow rules, and
 publication checks used by HTTP sync. It transfers signed social records
 and Git bundle blocks. Profile avatars and post attachments still use their
-existing HTTP media paths. Wiredove's browser gossip currently uses Torrent
-discovery and its own room protocol. HTTP sync and Git clone/fetch remain
+existing HTTP media paths. ANProto App and the CLI pin the same Trystero 0.27.1 release and Nostr
+discovery backend. The browser joins the public `wiredovev1` room by default;
+its social and media actions remain separate from the Git replication RPCs.
+Sharing discovery alone does not make browser-to-CLI Git recovery available. HTTP sync and Git clone/fetch remain
 available.
 
 ## Stay fresh with background sync

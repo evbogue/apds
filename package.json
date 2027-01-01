@@ -18,7 +18,7 @@
     "git-remote-anproto": "cli/git-remote-anproto.mjs"
   },
   "optionalDependencies": {
-    "trystero": "0.27.0",
+    "trystero": "0.27.1",
     "werift": "0.27.0"
   }
 }
