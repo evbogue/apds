@@ -78,6 +78,35 @@ The clone path is `/git/<repository-hash>.git`. You can shorten the hash to a
 case-sensitive prefix that uniquely matches a repository on that node. The
 publish command prints the full hash for a stable URL.
 
+### Plain Git over ANProto
+
+`git-remote-anproto` lets Git use `anproto://REPOSITORY_HASH` directly. Put it on
+your `PATH`, then tell Git which identity signs your pushes and which peers to use:
+
+```sh
+ln -s "$PWD/cli/git-remote-anproto.mjs" ~/.local/bin/git-remote-anproto
+git config --global anproto.identity ~/.anproto-identity
+git config --global --add anproto.peer ws://127.0.0.1:9000
+git config --global --add anproto.peer wss://apds.anproto.com
+git clone anproto://REPOSITORY_HASH
+git pull
+git push
+```
+
+You need a local APDS relay. The helper looks for it at `http://127.0.0.1:9000`
+unless `ANBOT_APDS_ORIGIN` says otherwise. `ANPROTO_ANNOUNCE_IDENTITY` overrides
+`anproto.identity`, and `ANBOT_GIT_PEERS` overrides `anproto.peer`.
+
+- Your own key signs each update. Only the owner and the writers they
+  [granted](#owner-managed-git-writers) can push. Anyone can clone or pull.
+- A push succeeds once any peer confirms the exact commit, and it prints the
+  result for each peer. The next `git push` resends the same signed record to
+  peers that were unreachable.
+- Each repository publishes one branch, and that branch only moves forward. The
+  helper refuses other branches, deletions and rewritten history.
+- If two people push at the same moment while disconnected, `git fetch` shows the
+  second head as `BRANCH-conflict-ID`. Merge it and push to join the two.
+
 ### Empty repositories and delegated first pushes
 
 Create an empty repository under the owner's existing CLI identity, then grant

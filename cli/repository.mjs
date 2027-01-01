@@ -204,12 +204,12 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { full = false, profileRoot = root } = {}) {
+export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { full = false, profileRoot = root, commit } = {}) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
     'Only SHA-1 Git repositories are supported')
-  const commit = git(source, 'show-ref', '--verify', '--hash', ref)
+  commit ??= git(source, 'show-ref', '--verify', '--hash', ref)
   const previous = readState(root, 'selected.json')
   requireThat(!expectedUpdate || previous?.updateId === expectedUpdate, 'Selected update changed. Fetch and retry.')
   requireThat(!previous || previous.ref === ref, `This node publishes ${previous?.ref}`)

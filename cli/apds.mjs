@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { bundlePayloadPlan, incrementalBundleFormat } from './git-bundles.mjs'
 import { execFileSync } from 'node:child_process'
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, openAsBlob, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -37,7 +36,8 @@ import { pullWiredove, sendWiredove } from './wiredove-sync.mjs'
 import { pullFromPeer, startSyncLoop } from './sync-loop.mjs'
 import { attachLiveServer, createLiveHub, startLiveSync } from './live.mjs'
 import { openReplicationRoom } from './vendor/apds/trystero.mjs'
-import { describeRepositories, pushToPeers, withBlockFallback, withBlockPeers, withGitPeers } from './peer-git.mjs'
+import { pullFromWebSocket, replicateToPeers } from './replicate.mjs'
+import { describeRepositories, withBlockFallback, withBlockPeers, withGitPeers } from './peer-git.mjs'
 import { serveGitRead, matchRawRoute, serveSelectedRaw } from './git-read-http.mjs'
 import { serveGit } from './git-http-backend.mjs'
 
@@ -619,11 +619,6 @@ async function pullFromRoom(root, room, expectedRepo, fallbackPeers) {
     pullFromPeer(root, undefined, { transport: withBlockFallback(transport, block), expectedRepo }))
 }
 
-async function pullFromWebSocket(root, addresses, repo) {
-  return withGitPeers(addresses, async peers =>
-    pullFromPeer(root, undefined, { transport: await peers.transport(repo), expectedRepo: repo }))
-}
-
 function configuredPeers(values) {
   const peers = values.peer ?? process.env.ANBOT_GIT_PEERS?.split(',').map(value => value.trim()).filter(Boolean)
   requireThat(peers?.length > 0 && peers.length <= 16, 'Configure one to sixteen APDS peers')
@@ -638,82 +633,6 @@ function configuredPeers(values) {
 function checkoutGit(directory, ...args) {
   return execFileSync('git', [...gitOptions, '-C', directory, ...args],
     { env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' }).trim()
-}
-
-// Announce records to peers; relays auto-pull the bundle, then confirm.
-// Requires at least one peer confirmation (pushToPeers throws otherwise).
-async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
-  const store = createFsStore(root)
-  // Announce dependency closure, not just the tip: repo record,
-  // previous/merge-parent chain, policy/proposal references. A peer
-  // confirming only B cannot clone when A was never announced.
-  const records = []
-  const updates = new Map()
-  const seen = new Set()
-  const queue = [...new Set(recordIds.filter(Boolean))]
-  const required = new Set(queue)
-  while (queue.length) {
-    const id = queue.shift()
-    if (seen.has(id)) continue
-    seen.add(id)
-    const bytes = await store.getRecord(id)
-    if (!bytes) {
-      requireThat(!required.has(id), 'Missing local record ' + id)
-      continue
-    }
-    const record = parseJson(bytes)
-    records.push(record)
-    let body
-    try { ({ body } = await verifyGitRecord(record, recordAuthor(record))) } catch { continue }
-    if (body.type === 'git-update') updates.set(id, { record, body })
-    const deps = [body.repo?.id, body.previous, body.policy, body.proposal,
-      body.previousPolicy, body.base, ...(body.mergeParents ?? []),
-      body.upstream?.id, body.upstream?.update, body.fork?.id, body.fork?.update,
-      body.forkOf?.id, body.forkOf?.update]
-    for (const dep of deps.filter(Boolean)) {
-      if (!seen.has(dep)) { queue.push(dep); if (body.type === 'git-update' || body.type === 'git-writers') required.add(dep) }
-    }
-  }
-  const selected = updates.get(updateId)
-  requireThat(selected, 'Peer confirmation requires a signed Git update')
-  const { ref, commit } = selected.body
-  const history = [...updates.values()]
-  const mixed = history.some(({ body }) =>
-    body.repo.id === repoId && body.bundle.format === incrementalBundleFormat)
-  const plan = await bundlePayloadPlan(selected, id => {
-    const entry = updates.get(id)
-    requireThat(entry, 'Missing local Git bundle predecessor')
-    return entry
-  })
-  // A clone keeps only the bundles its head needs. Offer older ones when held.
-  const needed = new Set(plan.map(({ record }) => record.id))
-  const payloads = mixed
-    ? [...plan, ...history.filter(({ body }) => body.repo.id !== repoId)]
-    : history
-  const blocks = []
-  const blockSeen = new Set()
-  const bundleByUpdate = new Map()
-  for (const { record, body } of payloads) {
-    const bundle = body.bundle.id
-    if (blockSeen.has(bundle)) {
-      bundleByUpdate.set(record.id, bundle)
-      continue
-    }
-    const manifestBytes = await store.getBlock(bundle, maxManifest)
-    if (!manifestBytes && !needed.has(record.id)) continue
-    requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
-    const manifest = validateManifest(manifestBytes)
-    requireThat(manifest.size > 0, 'Invalid Git bundle manifest ' + bundle)
-    const chunks = await Promise.all(manifest.chunks.map(async chunk => [chunk, await store.getBlock(chunk, maxManifest)]))
-    const missing = chunks.find(([, bytes]) => !bytes)
-    if (missing && !needed.has(record.id)) continue
-    requireThat(!missing, 'Missing local bundle chunk ' + missing?.[0])
-    bundleByUpdate.set(record.id, bundle)
-    for (const [hash, bytes] of [[bundle, manifestBytes], ...chunks]) {
-      if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
-    }
-  }
-  return pushToPeers(peers, { records, blocks, bundleByUpdate, repo: recordPath(repoId), update: recordPath(updateId), ref, commit })
 }
 
 // Keep the upstream reader separate from the fork's publication history.
