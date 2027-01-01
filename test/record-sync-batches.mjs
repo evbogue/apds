@@ -39,3 +39,21 @@ test('a dropped batch fails the page and starts no further batches', async () =>
   await new Promise(resolve => setTimeout(resolve, 60))
   assert.ok(seen.batches <= batches + 1 && seen.batches < 7)
 })
+
+test('browser requests one inline page and accepts old ID-only inventories', async () => {
+  const options = { repo: 'A'.repeat(43), gitBrowser: true, parallel: 6 }
+  const records = ids.map(id => ({ id, signature: 'sig', content: 'body' }))
+  let calls = 0
+  const page = await readRecordSyncPage(async params => {
+    assert.equal(params.get('view'), 'git-browser')
+    calls++
+    return { records, cursor, more: false, reset: false }
+  }, undefined, options)
+  assert.deepEqual(page.records, records)
+  assert.equal(calls, 1)
+  assert.deepEqual((await readRecordSyncPage(inventory().request, undefined, options)).records, records)
+  for (const bad of [[records[0], records[0]], [{ id: ids[0] }], [null], [...records, ...records, records[0]]]) {
+    await assert.rejects(readRecordSyncPage(async () =>
+      ({ records: bad, cursor, more: false, reset: false }), undefined, options), /Invalid/)
+  }
+})

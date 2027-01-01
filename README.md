@@ -35,6 +35,13 @@ Social posts, image/media references and Git records share this inventory.
 `repo=<base64url repository ID>` scopes the **same** inventory to one Git
 repository without scanning unrelated records. `recent=1` selects the
 last 16 complete records and returns their end cursor for a live bootstrap.
+For Git browsing, add `view=git-browser` to the repository query to get
+signed repository, writer and update envelopes inline. The cursor counts
+the same inventory positions, including skipped feed receipts and proposals.
+Pages contain up to 100 records and target 512 KiB, allowing one larger
+envelope within the ordinary record limit. Older relays can return an ID
+page instead. Verify the envelopes and writer history in either case.
+
 Keep WebSocket gossip and WebRTC gossip as live transports; neither is a
 second durable inventory. Signed image and Git references resolve verified
 AndFS blocks through `/andfs/blocks/<hash>`. Git authorization and bundle
