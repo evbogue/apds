@@ -40,7 +40,7 @@ wait_http "$ANBOT_APDS_ORIGIN/records/sync"
 git init -q -b main --object-format=sha1 "$scratch/source"
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Initial
 cli publish --data "$scratch/bootstrap" --source "$scratch/source" --branch main >"$scratch/bootstrap.json"
-cli serve --data "$scratch/bootstrap" --port "$bootstrap_port" >"$scratch/bootstrap.log" 2>&1 &
+node ./apds.mjs serve --data "$scratch/bootstrap" --port "$bootstrap_port" >"$scratch/bootstrap.log" 2>&1 &
 pids="$pids $!"
 wait_http "$bootstrap/sync/status"
 writer_key=$(cli identity --data "$scratch/writer")
@@ -51,7 +51,7 @@ cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot' --ava
 parent=$(cli post --data "$scratch/writer" --url "$bootstrap" --text 'Ready' | field id)
 reply=$(cli post --data "$scratch/pusher" --url "$bootstrap" --text 'Noted' --reply-to "$parent" --media "$scratch/avatar.png" | field id)
 cli publish --data "$scratch/writer" --source "$scratch/source" --branch main --name 'Test repo' --port "$writer_port" >"$scratch/writer.json"
-cli serve --data "$scratch/writer" --port "$writer_port" --enable-push >"$scratch/writer.log" 2>&1 &
+node ./apds.mjs serve --data "$scratch/writer" --port "$writer_port" --enable-push >"$scratch/writer.log" 2>&1 &
 pids="$pids $!"
 wait_http "$writer/sync/status"
 
