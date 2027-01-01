@@ -423,28 +423,17 @@ The local node applies its own approval before serving those bytes.
 
 ### Publish a Git update
 
-Push support is opt-in. The node accepts a Git push only after the agent proves
-possession of an ANProto Ed25519 private key. Authorization uses a
-short-lived, single-use challenge over HTTPS. The agent signs the UTF-8 compact
-JSON array `["anbot-git-push-v1", origin, repoId, nonce]`. The node verifies
-the signature and issues a short-lived token for Git's write requests. The
-write request must carry a valid token.
+A writer signs each `git-update` with its own key and exchanges it with APDS
+peers, either with `apds publish` or with plain `git push` through
+`git-remote-anproto`. The update must fast-forward the selected commit and its
+signer must be authorized by the writer policy. The HTTP gateway serves Git
+reads only and refuses `git-receive-pack`. Receiving commits never checks out or
+executes their content.
 
-Receive into a disposable bare repository. Allow only fast-forward updates to
-the served branch. Verify and publish the resulting bundle through the local
-publication path before acknowledging a successful update. Use the server's
-publishing identity for the resulting ANProto records. Receiving commits never
-checks out or executes their content.
-
-For a push that advances the branch, the agent signs a Wiredove YAML `git-push` record
-containing the repository ID, branch ref, and proposed commit. The server
-checks the record against the authenticated agent and the received tip. The
-server signs a separate receipt containing the agent record, the count, and
-up to 20 commit subjects. The Git update links the receipt by ID, and the
-node serves the receipt in the Git replication stream. The feed follows the selected
-publication history, so interrupted, rejected, and up-to-date pushes produce
-no announcement. Historical Git updates that embed announcements retain their
-original signed bytes.
+Earlier publications may link a signed `git-push-receipt`, which holds the
+pusher's signed `git-push` record, the count, and up to 20 commit subjects.
+Readers continue to verify and replicate these records. Historical Git updates
+that embed announcements retain their original signed bytes.
 
 ## Acceptance
 

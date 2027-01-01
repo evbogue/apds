@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { parseArgs } from 'node:util'
 import {
-  authorizeSharedPush, checkoutRoot, clonePath, gitEnv, gitOptions, publish, readPushAnnouncements,
+  checkoutRoot, clonePath, gitEnv, gitOptions, publish,
   createEmptyRepository, createFork, createProposal, prepareMergeAcceptance, submitMergeAcceptance, repositoryAtUpdate, selectedRepository, selectedRepositoryById, setGitWriters
 } from './repository.mjs'
 import {
@@ -18,11 +18,9 @@ import {
   base64Decode, base64Encode, decodeHash, maxManifest, parseJson, recordAuthor, utf8Encode, validateManifest, verifyBlock
 } from './core.mjs'
 import { postTips } from './chain.mjs'
-import { pushAuth, pushWithIdentity } from './push-auth.mjs'
-import { receivePush } from './receive.mjs'
 import { receivePost } from './post-http.mjs'
 import { followAuthor, listFollows, readFollows, unfollowAuthor, validateAuthor } from './follows.mjs'
-import { publishingContext, publishingProfile, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
+import { publishingContext, readFeed, readStagedPost, stagePost, stageTextPost, storePost, submitPost } from './social-store.mjs'
 import { createMessage } from './wiredove-content.mjs'
 import { createPost, verifySocialRecord, validInteraction } from './social.mjs'
 import { describeMedia, mediaMime, requireMediaBudget, uploadMedia, uploadWiredoveMedia } from './media.mjs'
@@ -52,12 +50,9 @@ const help = `Usage:
   apds fork    --data DIR --source CHECKOUT --branch BRANCH --upstream HASH --upstream-update ID --upstream-commit SHA [--name NAME] [--identity-data DIR] [--peer WS_URL ...]
   apds propose --data DIR --upstream HASH --upstream-update ID --upstream-commit SHA --fork HASH --fork-update ID --fork-commit SHA [--identity-data DIR] [--peer WS_URL ...]
   apds writers --data DIR [--allow PUBLIC_KEY ... | --owner-only] [--identity-data DIR]
-  apds serve   --data DIR [--host HOST] [--port PORT] [--enable-push] [--headless] [--push-origin ORIGIN] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
-  apds push    --data DIR --url CLONE_URL [--source CHECKOUT] [--branch BRANCH]
-  apds push    --data DIR --repo HASH [--identity-data DIR] [--source CHECKOUT] [--branch BRANCH] [--peer WS_URL ...]
+  apds serve   --data DIR [--host HOST] [--port PORT] [--sync-from NODE_URL] [--sync-interval SECONDS] [--wiredove-media-origin URL]
   apds clone   --data DIR --repo HASH [directory] --peer WS_URL [--peer WS_URL ...] [--update HASH]
   apds clone   HASH [directory] [--data DIR] [--peer WS_URL ...]
-  apds pull    [--data DIR] [--peer WS_URL ...]
   apds serve   --data DIR --peer WS_URL [--peer WS_URL ...] --repo ID [--sync-interval SECONDS]
   apds discover --peer WS_URL [--peer WS_URL ...]
   apds discover --trystero-room ROOM
@@ -77,7 +72,9 @@ const help = `Usage:
   apds follows --data DIR
 
 The default listen address is 127.0.0.1:8787. The data directory's parent must exist.
-Hash clone, fork and pull use ANBOT_GIT_PEERS (comma-separated WebSocket URLs) when
+apds serve is read-only over Git. Push and pull with plain Git: clones use an
+anproto://HASH origin, handled by git-remote-anproto.
+Hash clone and fork use ANBOT_GIT_PEERS (comma-separated WebSocket URLs) when
 no --peer is supplied. Set ANBOT_APDS_ORIGIN to your local APDS relay.
 With --sync-from, the server pulls from the peer on a loop, every 60 seconds
 unless --sync-interval says otherwise, and bootstraps from the peer when the
@@ -131,23 +128,6 @@ async function pollRecords(root, cursor) {
     records: page.map(({ record }) => record),
     nextSince: last ? encodeCursor(last.timestamp, last.record.id) : null
   }
-}
-
-// Broadcast a pushed update and its receipt to live subscribers, so a peer
-// learns of the push without waiting for its next sync tick.
-async function broadcastPush(live, root, updateId) {
-  if (!live || !updateId) return
-  const store = createFsStore(root)
-  const updateBytes = await store.getRecord(updateId)
-  if (!updateBytes) return
-  const update = parseJson(updateBytes)
-  live.broadcast(update.signature, update.content)
-  const { body } = await verifyGitRecord(update, recordAuthor(update))
-  if (!body.pushId) return
-  const receiptBytes = await store.getRecord(body.pushId)
-  if (!receiptBytes) return
-  const receipt = parseJson(receiptBytes)
-  live.broadcast(receipt.signature, receipt.content)
 }
 
 // The heads cursor is opaque to clients: the unpadded Base64url form of
@@ -263,14 +243,13 @@ async function serveRawPost(root, query, response) {
   }
 }
 
-async function runServer(root, identity, host, port, baseUrl, enablePush, pushOrigin, wiredoveMediaOrigin, live = null) {
+async function runServer(root, host, port, baseUrl, wiredoveMediaOrigin, live = null) {
   const verified = new Map()
   const { repoId } = await selectedRepository(root, verified)
   const repoHash = recordPath(repoId)
   const gitBase = `/git/${repoHash}`
   const publisher = await readRecordAuthor(root, repoId)
-  const displayOrigin = new URL(pushOrigin ?? baseUrl).origin
-  const auth = enablePush && pushAuth(displayOrigin, repoId, (author, ref) => authorizeSharedPush(root, author, ref))
+  const displayOrigin = new URL(baseUrl).origin
   const avatars = avatarStore(root, displayOrigin)
   const media = mediaStore(root, displayOrigin, wiredoveMediaOrigin)
   const repoRecord = parseJson(await createFsStore(root).getRecord(repoId))
@@ -279,7 +258,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
   const wiredove = wiredoveGossip(root, media, avatars,
     { record: repoRecord, post: repoMessage, timestamp: repoMessage.timestamp },
     { onStored: record => live?.broadcast(record.signature, record.content) })
-  let receiving = false
+  let accepting = false
 
   const server = createServer(async (request, response) => {
     const [pathname, query = ''] = request.url.split('?', 2)
@@ -314,11 +293,11 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       const reply = (status, body) => response.writeHead(status, {
         'Content-Type': 'application/json', 'Cache-Control': 'no-store'
       }).end(JSON.stringify(body))
-      if (request.method === 'POST' && receiving) {
+      if (request.method === 'POST' && accepting) {
         reply(409, { error: 'Another repository update is being received. Retry.' })
         return
       }
-      if (request.method === 'POST') receiving = true
+      if (request.method === 'POST') accepting = true
       try {
         if (request.method === 'GET') {
           const params = new URLSearchParams(query)
@@ -342,7 +321,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       } catch (error) {
         reply(400, { error: error.message })
       } finally {
-        if (request.method === 'POST') receiving = false
+        if (request.method === 'POST') accepting = false
       }
       return
     }
@@ -510,7 +489,7 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       }
     }
     const [, repositoryPath, endpoint] =
-      /^(.+\.git)(\/(?:info\/refs|git-upload-pack|git-receive-pack|anbot-auth))$/.exec(pathname) ?? []
+      /^(.+\.git)(\/(?:info\/refs|git-upload-pack))$/.exec(pathname) ?? []
     const prefix = /^\/git\/([A-Za-z0-9_-]+)\.git$/.exec(repositoryPath)?.[1]
     const configuredMatch = prefix && repoHash.startsWith(prefix)
     let requestedRepository = null
@@ -523,49 +502,19 @@ async function runServer(root, identity, host, port, baseUrl, enablePush, pushOr
       }
     }
     const matches = configuredMatch || Boolean(requestedRepository)
-    const advertise = request.method === 'GET' && endpoint === '/info/refs'
-    const readAdvertisement = advertise && query === 'service=git-upload-pack'
-    const writeAdvertisement = advertise && query === 'service=git-receive-pack'
+    const readAdvertisement = request.method === 'GET' && endpoint === '/info/refs' &&
+      query === 'service=git-upload-pack'
     const upload = request.method === 'POST' && endpoint === '/git-upload-pack' && !query
-    const receive = request.method === 'POST' && endpoint === '/git-receive-pack' && !query
-    const authenticate = ['GET', 'POST'].includes(request.method) && endpoint === '/anbot-auth' && !query
-    const write = writeAdvertisement || receive
-    if (!matches || (!readAdvertisement && !upload && !(auth && (write || authenticate)))) {
+    if (!matches || (!readAdvertisement && !upload)) {
       response.writeHead(404).end('Unknown Git endpoint\n')
       return
     }
 
     try {
-      if (authenticate) {
-        await auth.challenge(request, response)
-        return
-      }
-      if (write && !auth.authorized(request)) {
-        response.writeHead(403).end('Push access denied\n')
-        return
-      }
-      if (receive) {
-        if (receiving) {
-          response.writeHead(503).end('Another push is in progress. Retry shortly.\n')
-          return
-        }
-        receiving = true
-        try {
-          const pushed = await receivePush(root, identity, request, response, () => auth.authorized(request))
-          try {
-            await broadcastPush(live, root, pushed?.updateId)
-          } catch (error) {
-            console.error(`live broadcast failed: ${error.message}`)
-          }
-        } finally {
-          receiving = false
-        }
-        return
-      }
       const selected = configuredMatch
         ? await selectedRepository(root, verified)
         : requestedRepository
-      serveGit(request, response, selected.bare, endpoint, query, write)
+      serveGit(request, response, selected.bare, endpoint, query)
     } catch (error) {
       if (error.conflictingTips) {
         response.writeHead(409).end(error.message + '\n')
@@ -694,7 +643,7 @@ async function contribute(command, values) {
   if (command === 'publish') {
     // Retry an unchanged commit without generating another signed revision.
     tip ??= selection
-      ? await publish(root, identity, source, branch, name, selection.updateId)
+      ? await publish(root, identity, source, branch, { name, expectedUpdate: selection.updateId })
       : await createFork(root, identity, source, branch, name, upstream)
     const confirmations = await replicateToPeers(root, peers, [tip.repoId, tip.updateId], tip.repoId, tip.updateId)
     persist(root, 'confirmed.json', JSON.stringify({ update: tip.updateId }), true)
@@ -721,7 +670,7 @@ async function main() {
     await import('../serve-node.mjs')
     return
   }
-  requireThat(['init', 'publish', 'writers', 'serve', 'push', 'clone', 'pull', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
+  requireThat(['init', 'publish', 'writers', 'serve', 'clone', 'sync', 'identity', 'post', 'follow', 'unfollow', 'follows',
     'profile', 'media', 'discover', 'fork', 'propose'].includes(command), help)
   // A URL-safe hash can start with a dash. Consume the leading positional
   // hash before parseArgs so a valid ID is never interpreted as an option.
@@ -731,7 +680,7 @@ async function main() {
     data: { type: 'string' }, host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '8787' }
   }
-  if (['init', 'publish', 'writers', 'serve', 'fork', 'propose', 'push'].includes(command)) options['identity-data'] = { type: 'string' }
+  if (['init', 'publish', 'writers', 'fork', 'propose'].includes(command)) options['identity-data'] = { type: 'string' }
   if (command === 'init') Object.assign(options, {
     name: { type: 'string' }, branch: { type: 'string', default: 'master' }
   })
@@ -761,22 +710,9 @@ async function main() {
     options['trystero-repo'] = { type: 'string' }
   }
   if (command === 'serve') {
-    options['enable-push'] = { type: 'boolean' }
-    // Keep accepting the old flag for existing service configurations.
-    options.headless = { type: 'boolean' }
-    // Accept the former opt-in so existing service configurations can upgrade.
-    options['wiredove-home'] = { type: 'boolean' }
-    options['push-origin'] = { type: 'string' }
     options['sync-from'] = { type: 'string' }
     options['wiredove-media-origin'] = { type: 'string' }
     options['sync-interval'] = { type: 'string' }
-  }
-  if (command === 'push') {
-    Object.assign(options, {
-      source: { type: 'string', default: '.' },
-      branch: { type: 'string' }, url: { type: 'string' }, repo: { type: 'string' },
-      peer: { type: 'string', multiple: true }
-    })
   }
   if (command === 'clone') {
     options.repo = { type: 'string' }
@@ -784,7 +720,6 @@ async function main() {
     options.directory = { type: 'string' }
     options.peer = { type: 'string', multiple: true }
   }
-  if (command === 'pull') options.peer = { type: 'string', multiple: true }
   if (command === 'post') {
     options.text = { type: 'string' }
     options.media = { type: 'string', multiple: true }
@@ -842,27 +777,6 @@ async function main() {
     return
   }
 
-  if (command === 'pull') {
-    const checkout = checkoutGit('.', 'rev-parse', '--show-toplevel')
-    const repo = peerRepoId(checkoutGit(checkout, 'config', '--local', '--get', 'anproto.repo'))
-    const ref = checkoutGit(checkout, 'config', '--local', '--get', 'anproto.ref')
-    const current = checkoutGit(checkout, 'symbolic-ref', '--quiet', 'HEAD')
-    requireThat(current === ref, 'Switch to the tracked branch before pulling')
-    requireThat(!checkoutGit(checkout, 'status', '--porcelain', '--untracked-files=no'),
-      'Commit or remove local changes before pulling')
-    const state = realpathSync(values.data ?? checkoutGit(checkout, 'config', '--local', '--get', 'anproto.data'))
-    requireThat((await createFsStore(state).getSelection())?.repoId === base64Encode(decodeHash(repo, 32, true)),
-      'The local APDS state belongs to a different repository')
-    await pullFromWebSocket(state, configuredPeers(values), repo)
-    const selected = await selectedRepositoryById(state, repo, new Map())
-    requireThat(selected.ref === ref && selected.commit, 'No verified commit for the tracked branch')
-    execFileSync('git', [...gitOptions, '-C', checkout, 'fetch', '--no-tags', '--', selected.bare, ref],
-      { env: gitEnv, stdio: 'inherit' })
-    execFileSync('git', [...gitOptions, '-C', checkout, 'merge', '--ff-only', selected.commit],
-      { env: gitEnv, stdio: 'inherit' })
-    console.log(JSON.stringify({ repo, update: selected.updateId, commit: checkoutGit(checkout, 'rev-parse', 'HEAD') }))
-    return
-  }
   if (hashClone && !values.data) {
     const parent = join(homedir(), '.local', 'state', 'apds-git')
     mkdirSync(parent, { recursive: true, mode: 0o700 })
@@ -921,12 +835,8 @@ async function main() {
         { env: gitEnv, stdio: 'inherit' })
       if (pinned) execFileSync('git', [...gitOptions, '-C', directory, 'checkout', '--detach', materialized.commit],
         { env: gitEnv, stdio: 'inherit' })
-      if (hashClone) {
-        checkoutGit(directory, 'remote', 'remove', 'origin')
-        checkoutGit(directory, 'config', '--local', 'anproto.repo', repoHash)
-        checkoutGit(directory, 'config', '--local', 'anproto.ref', materialized.ref)
-        checkoutGit(directory, 'config', '--local', 'anproto.data', root)
-      }
+      // The scratch repository goes away. Later fetches and pushes use git-remote-anproto.
+      checkoutGit(directory, 'remote', 'set-url', 'origin', 'anproto://' + repoHash)
       const commit = materialized.commit ?? null
       console.log(JSON.stringify({ repo: repoHash, update: materialized.updateId, commit: commit || null, directory }))
     } finally {
@@ -1009,69 +919,6 @@ async function main() {
   }
   if (command === 'follows') {
     console.log(JSON.stringify(listFollows(root)))
-    return
-  }
-  if (command === 'push') {
-    requireThat(!values['identity-data'] || values.repo, '--identity-data requires --repo')
-    requireThat(!(values.url && values.repo), 'Use either --repo or --url')
-    const identity = await gitIdentity(false)
-    if (values.repo) {
-      if (values['identity-data']) initializeStore(root, dirname(root))
-      const repoHash = peerRepoId(values.repo)
-      const peers = values.peer ?? process.env.ANBOT_GIT_PEERS?.split(',').map(value => value.trim()).filter(Boolean) ?? []
-      const socketPeers = peers.filter(peer => ['ws:', 'wss:'].includes(new URL(peer).protocol))
-      const httpPeers = peers.filter(peer => !socketPeers.includes(peer))
-      requireThat(!socketPeers.length || !httpPeers.length, 'Use either WebSocket peers or HTTP Git readers')
-      if (socketPeers.length) await pullFromWebSocket(root, configuredPeers({ peer: socketPeers }), repoHash)
-      for (const peer of httpPeers) {
-        const remote = parseNodeUrl(peer)
-        await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
-      }
-      const selection = await createFsStore(root).getSelection()
-      requireThat(selection && recordPath(selection.repoId) === repoHash,
-        'Sync the requested repository before pushing')
-      const branch = values.branch ?? selection.ref.slice('refs/heads/'.length)
-      requireThat(selection.ref === `refs/heads/${branch}`, 'Push branch does not match the selected repository ref')
-      const source = realpathSync(checkoutRoot(realpathSync(values.source)))
-      const fromSource = relative(source, root)
-      requireThat(fromSource === '..' || fromSource.startsWith('..' + sep) || isAbsolute(fromSource),
-        'Keep the data directory outside the source checkout')
-      const commit = checkoutGit(source, 'show-ref', '--verify', '--hash', selection.ref)
-      const selected = selection.updateId && await readSignedGitRecord(createFsStore(root), selection.updateId)
-      const unchanged = selected && selected.body.commit === commit
-      const result = unchanged
-        ? { repoId: selection.repoId, updateId: selection.updateId, commit }
-        : await publish(root, identity, source, branch, undefined, selection.updateId, undefined, [], undefined, {
-          profileRoot: values['identity-data'] && resolve(values['identity-data'])
-        })
-      const confirmed = socketPeers.length
-        ? await replicateToPeers(root, socketPeers, [result.repoId, result.updateId], result.repoId, result.updateId)
-        : undefined
-      console.log(JSON.stringify({ ...result, signer: unchanged ? selected.author : identity.author,
-        ...(unchanged ? { unchanged: true } : {}), ...(confirmed ? { peers: confirmed } : {}) }))
-      return
-    }
-    requireThat(values.url, '--url is required')
-    const branch = values.branch ?? 'main'
-    const profile = await publishingProfile(root, identity.author)
-    const pushed = await pushWithIdentity(identity, values.url, values.source, branch, profile)
-    if (pushed) {
-      const { commit, repoId, origin, branch, subject } = pushed
-      const target = new URL(origin)
-      const repo = Buffer.from(repoId, 'base64').toString('base64url')
-      const revision = `#workspace/git/${repo}/commit?rev=${commit}`
-      const branchLabel = branch.replace(/[\\`]/g, '\\$&')
-      const summary = subject.replace(/[\\`*_\[\]<>]/g, '\\$&')
-      const id = await stageTextPost(root, identity, [
-        `Pushed [\`${commit}\`](${revision}) to \`${branchLabel}\`.`, summary
-      ].filter(Boolean).join('\n\n'))
-      try {
-        const status = await submitPost(root, identity, id, target)
-        console.log(JSON.stringify({ id, status }))
-      } catch (error) {
-        throw new Error(`Git push succeeded. ${error.message}. Retry the announcement with post --id ${id} --url ${target.origin}`)
-      }
-    }
     return
   }
   if (command === 'post') {
@@ -1232,7 +1079,6 @@ async function main() {
     requireThat(intervalSeconds >= 1 && intervalSeconds <= 86400,
       'Use a sync interval between 1 and 86400 seconds')
     if (syncing) initializeStore(root, dirname(root))
-    const identity = await gitIdentity(syncing)
     const live = createLiveHub()
     let room
     let stopSync
@@ -1265,8 +1111,7 @@ async function main() {
       if (expectedRepo) pullPeer = () => pullFromRoom(root, room, expectedRepo, hybridPeers)
       if (webSocketSync) pullPeer = () => pullFromWebSocket(root, values.peer, webSocketRepo)
       if (syncing && !(await createFsStore(root).getSelection())) await pullPeer()
-      await runServer(root, identity, values.host, port, baseUrl,
-        values['enable-push'], values['push-origin'],
+      await runServer(root, values.host, port, baseUrl,
         values['wiredove-media-origin'] && parseNodeUrl(values['wiredove-media-origin']).origin,
         live)
       let requestSync
@@ -1352,9 +1197,10 @@ async function main() {
     isAbsolute(fromSource), 'Keep the data directory outside the source checkout')
   initializeStore(root, dirname(root))
   const identity = await gitIdentity(true)
-  const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
-    undefined, undefined, values['merge-update'], values['accept-proposal'],
-    { full: values.full })
+  const result = await publish(root, identity, source, values.branch, {
+    name: values.name ?? basename(source), mergeParents: values['merge-update'],
+    proposal: values['accept-proposal'], full: values.full
+  })
   const peers = values.peer?.length
     ? await replicateToPeers(root, values.peer,
         [result.repoId, result.updateId, values['accept-proposal']], result.repoId, result.updateId)

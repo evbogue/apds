@@ -90,7 +90,7 @@ node "$cli" publish --data "$scratch/a" --source "$scratch/source" --branch main
 keyA=$(node "$cli" identity --data "$scratch/a")
 keyC=$(node "$cli" identity --data "$scratch/c")
 printf '%s\n%s\n' "$keyA" "$keyC" >"$scratch/allowlist"
-node "$cli" serve --data "$scratch/a" --port "$portA" --enable-push >"$scratch/urla" &
+node "$cli" serve --data "$scratch/a" --port "$portA" >"$scratch/urla" &
 serverA=$!
 await_file "$scratch/urla"
 
@@ -143,7 +143,7 @@ if grep -rF "$postC" "$scratch/b/posts" >/dev/null 2>&1; then
   printf 'B stored an unfollowed post\n' >&2
   exit 1
 fi
-node "$cli" serve --data "$scratch/b" --port "$portB" --enable-push >"$scratch/urlb" &
+node "$cli" serve --data "$scratch/b" --port "$portB" >"$scratch/urlb" &
 serverB=$!
 await_file "$scratch/urlb"
 feed_shows "$portB" "$postA"
@@ -153,13 +153,10 @@ printf 'v2\n' >"$scratch/source/file.txt"
 git -C "$scratch/source" add .
 git -C "$scratch/source" -c user.name=Test -c user.email=test@example.invalid commit -q -m v2
 head2=$(git -C "$scratch/source" rev-parse HEAD)
-node "$cli" push --data "$scratch/a" --source "$scratch/source" --url "$(cat "$scratch/urla")"
+node "$cli" publish --data "$scratch/a" --source "$scratch/source" --branch main >/dev/null
 node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA" >/dev/null
 git clone -q "$(cat "$scratch/urlb")" "$scratch/clone"
 test "$(git -C "$scratch/clone" rev-parse HEAD)" = "$head2"
-# B follows A, so A's signed push announcement reaches B's public poll.
-feed_shows "$portB" 'Pushed ['
-feed_shows "$portB" "$head2"
 
 # (3) Direct submissions remain public regardless of B's local pull list.
 directC='Direct post from C to B'
@@ -180,8 +177,7 @@ feed_shows "$portD" "$postC"
 
 # (6) Background sync honors the list, including the bootstrap pull: E
 # follows C only, picks up C's new post on the loop, and never stores
-# A's. The push announcement is A's post, so E's feed hides it too,
-# while Git sync still works.
+# A's, while Git sync still works.
 node "$cli" follow --data "$scratch/e" --author "$keyC" >/dev/null
 node "$cli" identity --data "$scratch/e" >/dev/null
 node "$cli" serve --data "$scratch/e" --port "$portE" \
@@ -198,7 +194,6 @@ if grep -rF "$freshA" "$scratch/e/posts" >/dev/null 2>&1; then
   printf 'E stored an unfollowed post on the loop\n' >&2
   exit 1
 fi
-feed_lacks "$portE" "$head2"
 git clone -q "$urle" "$scratch/clone-e"
 test "$(git -C "$scratch/clone-e" rev-parse HEAD)" = "$head2"
 

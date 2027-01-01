@@ -33,8 +33,7 @@ node "$cli" init --data "$scratch/node" --identity-data "$scratch/owner" \
   --name empty-demo --branch main >"$scratch/created"
 node "$cli" writers --data "$scratch/node" --identity-data "$scratch/owner" \
   --allow "$(cat "$scratch/writer-key")" >"$scratch/policy"
-node "$cli" serve --data "$scratch/node" --identity-data "$scratch/owner" --port "$port" \
-  --enable-push >"$scratch/url" &
+node "$cli" serve --data "$scratch/node" --port "$port" >"$scratch/url" &
 server=$!
 for attempt in 1 2 3 4 5; do
   if test -s "$scratch/url"; then break; fi
@@ -71,15 +70,26 @@ curl -fsS "$owner_origin/api/git/$repo_hash/overview" | node -e '
   assert.equal(page.revision.empty, true)
   assert.equal(page.revision.ref, "refs/heads/main")
 '
-git init -q -b main --object-format=sha1 "$scratch/source"
+# The delegated writer clones the empty repository and pushes with plain Git.
+mkdir "$scratch/bin" "$scratch/writer-home"
+ln -s "$cli_root/git-remote-anproto.mjs" "$scratch/bin/git-remote-anproto"
+writer_git() {
+  HOME="$scratch/writer-home" PATH="$scratch/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 \
+    ANPROTO_ANNOUNCE_IDENTITY="$scratch/writer" ANBOT_GIT_PEERS="ws://127.0.0.1:$relay_port" git "$@"
+}
+writer_state="$scratch/writer-home/.local/state/apds-git/$repo_hash"
+selected_update() {
+  node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$writer_state/selected.json"
+}
+writer_git clone -q "anproto://$repo_hash" "$scratch/source"
+git -C "$scratch/source" symbolic-ref HEAD refs/heads/main
 printf 'genesis delegated write\n' >"$scratch/source/binary.txt"
 node -e "require('fs').writeFileSync(process.argv[1], Buffer.from([0, 1, 2, 255]))" "$scratch/source/payload.bin"
 git -C "$scratch/source" add .
 git -C "$scratch/source" -c user.name=Writer -c user.email=writer@example.invalid commit -q -m Genesis
 commit=$(git -C "$scratch/source" rev-parse HEAD)
-node "$cli" push --data "$scratch/writer" --source "$scratch/source" "--repo=$repo_hash" \
-  --peer "$url" --branch main >"$scratch/push"
-update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$scratch/push")
+writer_git -C "$scratch/source" push -q origin main
+update_id=$(selected_update)
 ANBOT_APDS_ORIGIN=${ANBOT_APDS_ORIGIN:?} node --input-type=module - "$ANBOT_APDS_ORIGIN" "$update_id" "$(cat "$scratch/writer-key")" <<'JS'
 import assert from 'node:assert/strict'
 const [, , origin, id, writer] = process.argv
@@ -90,7 +100,7 @@ assert.equal(record.id, id)
 assert.equal(record.signature.slice(0, 44), writer, 'first git-update must be signed by the CLI writer')
 assert.match(record.content, /type: git-update/)
 JS
-node "$cli" serve --data "$scratch/writer" --port "$((port + 1))" >"$scratch/writer-url" &
+node "$cli" serve --data "$writer_state" --port "$((port + 1))" >"$scratch/writer-url" &
 writer_server=$!
 for attempt in 1 2 3 4 5; do
   if test -s "$scratch/writer-url"; then break; fi
@@ -120,9 +130,8 @@ node -e "require('fs').writeFileSync(process.argv[1], Buffer.from([4, 3, 2, 1, 0
 git -C "$scratch/source" add .
 git -C "$scratch/source" -c user.name=Writer -c user.email=writer@example.invalid commit -q -m Second
 second_commit=$(git -C "$scratch/source" rev-parse HEAD)
-node "$cli" push --data "$scratch/writer" --source "$scratch/source" "--repo=$repo_hash" \
-  --peer "$url" --branch main >"$scratch/second-push"
-second_update_id=$(node -pe "JSON.parse(require('fs').readFileSync(process.argv[1])).updateId" "$scratch/second-push")
+writer_git -C "$scratch/source" push -q origin main
+second_update_id=$(selected_update)
 test "$second_update_id" != "$update_id"
 sh "$cli_root/test/owner-conflict.sh" "$cli" "$scratch" "$owner_origin"
 # Owner goes offline; a fresh reader recovers the second tip from the writer peer.

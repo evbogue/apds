@@ -12,6 +12,7 @@ cli/core.mjs
 cli/follows.mjs
 cli/git-http-backend.mjs
 cli/git-read-http.mjs
+cli/git-remote-anproto.mjs
 cli/git-bundles.mjs
 cli/git-records.mjs
 cli/git-writers.mjs
@@ -22,8 +23,7 @@ cli/media.mjs
 cli/peer-git.mjs
 cli/post-http.mjs
 cli/profile.mjs
-cli/push-auth.mjs
-cli/receive.mjs
+cli/replicate.mjs
 cli/repository.mjs
 cli/social-store.mjs
 cli/social.mjs

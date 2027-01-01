@@ -1,8 +1,8 @@
 # APDS CLI
 
 ANBot uses ANProto for signed Git records and social messages. It publishes
-committed Git branches with AndFS bundles and serves them through Git smart
-HTTP. It exchanges social messages with Wiredove through APDS HTTP gossip.
+committed Git branches with AndFS bundles, clones and pushes them with plain Git
+over `anproto://`, and serves them read-only through Git smart HTTP. It exchanges social messages with Wiredove through APDS HTTP gossip.
 
 See [SPEC.md](SPEC.md) for the protocol and
 [WIREDOVE_COMPATIBILITY.md](WIREDOVE_COMPATIBILITY.md) for interoperability.
@@ -74,6 +74,9 @@ and clone URL. Run `git clone "$clone_url"` with that URL. To publish a new
 commit, repeat the publish command with the same node directory and branch,
 then run `git -C "$clone_dir" fetch origin`.
 
+`apds serve` is a read-only Git and HTTP gateway. It refuses `git push`; publish
+with [plain Git over ANProto](#plain-git-over-anproto) or `apds publish`.
+
 The clone path is `/git/<repository-hash>.git`. You can shorten the hash to a
 case-sensitive prefix that uniquely matches a repository on that node. The
 publish command prints the full hash for a stable URL.
@@ -122,36 +125,28 @@ apds writers --data "$HOME/.anbot" --identity-data "$HOME/.anproto-owner" \
 apds serve --data "$HOME/.anbot"
 ```
 
-Copy the `repoHash` from `apds init` and the serving node URL to the writer's
-device. Set `ANBOT_APDS_ORIGIN` there to its local APDS store, then push from
-the committed checkout:
+Copy the `repoHash` from `apds init` to the writer's device. There, with a local
+APDS relay running and the [Git helper](#plain-git-over-anproto) configured to
+sign with `~/.anproto-writer`, clone and make the first push:
 
 ```sh
-apds push --data "$HOME/.anproto-writer" --repo REPO_HASH \
-  --peer http://127.0.0.1:8787 --source . --branch master
+git clone anproto://REPO_HASH example
+cd example
+git symbolic-ref HEAD refs/heads/master
+# Commit your changes.
+git push origin master
 ```
 
-This path first fetches the signed repository and writer policy, then signs the
-first `git-update` with the writer's own key and stores its bundle in APDS. It
-does not require the owner's private key on the writer's device. The writer can
-serve its selected update or let connected peers recover it.
+The helper fetches the signed repository and writer policy, then signs the first
+`git-update` with the writer's own key. It does not require the owner's private
+key on the writer's device.
 
-For direct agent signing, keep repository state in its own directory and pass
-the agent’s existing identity separately. Use the WebSocket address of an
-APDS peer that has the repository and its writer grant.
-
-```sh
-apds push --data "$repo_state" --identity-data "$agent_identity" --repo "$repo_hash" \
-  --peer "$peer_ws_url" --source . --branch master
-```
-
-The command returns the signer, signed update ID, commit, and peer confirmation.
-Retrying the selected commit reuses its signed update.
-
-Clone by repository hash with `apds clone --data DIR --repo HASH --peer URL
-[directory]`. To pin one exact signed revision, add `--update UPDATE_HASH`; the
-resulting checkout has detached HEAD. Both forms verify the signed update
-history and bundle before creating the ordinary Git checkout.
+Clone by repository hash with `apds clone REPO_HASH [directory]`, or from an
+HTTP node with `apds clone --data DIR --repo HASH --peer URL [directory]`. To
+pin one exact signed revision, add `--update UPDATE_HASH` to the second form; the
+resulting checkout has detached HEAD. Both forms verify the signed update history
+and bundle, then create an ordinary Git checkout whose `origin` is
+`anproto://REPO_HASH`.
 
 For a second machine, pass a reachable IPv4 address or hostname with `--host`
 on both commands. Use `--port` to override port 8787. The default binds only
@@ -343,8 +338,9 @@ fetched, and post counts, or the failure. The loop stops with the server
 process.
 
 A syncing node also subscribes to its peer's live feed at
-`GET /gossip/live` (WebSocket), so a push or post usually arrives in well
-under a second instead of at the next tick. Each message is one
+`GET /gossip/live` (WebSocket), so a post or a record submitted to the peer
+usually arrives in well under a second instead of at the next tick. Updates
+published by another process, including `git push`, arrive on the next tick. Each message is one
 signature/content pair from the gossip poll, verified and stored exactly
 like a polled record; a newly stored git record triggers a pull so its
 bundle is fetched and the selection advances. The loop stays as the
@@ -437,15 +433,10 @@ JSON envelope. The `content` field is the exact string covered by the signature.
 
 Social messages use Wiredove YAML front matter and Markdown in the
 signed ANProto envelope. Replies use `reply` and include `replyto` when the
-parent author is known. Posts and profiles share one author chain. A
-Git push that changes the branch sends a signed Wiredove post
-from the push identity through the same moderation and sync path. If the
-post submission fails after the push, retry the saved post using its reported
-ID. JSON content is rejected: readers accept only Wiredove messages. The full signed content has a 65,536 UTF-8
+parent author is known. Posts and profiles share one author chain. JSON content is rejected: readers accept only Wiredove messages. The full signed content has a 65,536 UTF-8
 byte limit. Signed messages live in `posts/` under the node data directory.
 Run `apds sync`
-against a peer serving the same repository to pull signed posts, replies,
-and Git push announcements. Repeated pulls deduplicate by record ID.
+against a peer serving the same repository to pull signed posts and replies. Repeated pulls deduplicate by record ID.
 
 ### Attach photos, audio, or video
 
@@ -488,9 +479,7 @@ can fetch and verify an avatar on demand.
 
 Use the same data directory and signing identity for profile setup, posts,
 and Git pushes. New CLI posts and replies carry the verified display name and
-avatar in the signed front matter. Git updates and push receipts carry the
-writer’s profile, while push announcements and companion posts carry the
-pusher’s profile. Repository creation keeps `name` for the repository label
+avatar in the signed front matter. Git updates carry the writer’s profile. Repository creation keeps `name` for the repository label
 and uses `authorName` for the signer’s display name.
 
 ## Exchange social messages with Wiredove
@@ -555,41 +544,27 @@ server ports with `ANBOT_TEST_BROWSER_NODE_PORT` and
 
 ## Authorize an agent to push
 
-An agent uses its ANBot Ed25519 identity. Print the public ID using the
-agent's existing data directory, or create an identity if the agent is new:
+An agent signs its own Git updates with its ANProto Ed25519 identity. Print the
+public ID using the agent's identity directory, which is created if it is new,
+then [grant it](#owner-managed-git-writers):
 
 ```sh
-apds identity --data "$HOME/.anbot"
+apds identity --data "$HOME/.anproto-agent"
 ```
 
-Start the server with `--enable-push` to accept authenticated fast-forward
-pushes to the selected branch from any ANProto signing key. When an HTTPS
-proxy fronts ANBot, pass its public origin using `--push-origin`.
-Public clone and fetch require no credentials.
+The agent sets `ANPROTO_ANNOUNCE_IDENTITY` or `anproto.identity` to that
+directory and uses [plain Git](#plain-git-over-anproto) to push. Clone and fetch
+require no credentials.
 
-From the agent's checkout, use the APDS CLI with the agent's data
-directory and the published clone URL:
-
-```sh
-apds push --data "$HOME/.anbot" --url "$clone_url"
-```
-
-The command authenticates over HTTPS and invokes Git to push the committed
-branch. Only the published branch accepts fast-forward updates. The publishing
-node signs and selects the new bundle before returning success. Received
-source stays in Git objects and is ready to clone or fetch.
-
-Use the current CLI when pushing to a node with feed announcements. The CLI
-signs an announcement with the agent's key. When the branch advances, the feed
-shows the tip, the new commit subjects, and a link to the exact signed Git
-update. Rejected and up-to-date pushes leave the feed unchanged.
+Signed `git-push` and `git-push-receipt` records from earlier history are still
+verified and replicated.
 
 ## Owner-managed Git writers
 
 The owner is the key that signed the repository creation record. For new
 repositories, reuse the owner's existing CLI identity directory with
-`publish --identity-data /path/to/ev-identity`. Use the same flag when serving
-or editing the writer list with that identity. Existing repository IDs and
+`publish --identity-data /path/to/ev-identity`. Use the same flag when editing
+the writer list with that identity. Existing repository IDs and
 clone URLs stay the same.
 
 On the owner node, inspect the selected branch and set its complete writer list:
@@ -612,9 +587,7 @@ apds sync --data /path/to/writer-node --peer "$OWNER_PEER" --repo "$REPO_ID"
 apds publish --data /path/to/writer-node --source . --branch master
 ```
 
-The writer signs the Git update with its own key. The shared writer still
-supports Git pushes. After a policy is active, its authenticated requester and
-its signing identity both need access. Replicas verify authorization and Git ancestry
+The writer signs the Git update with its own key. Replicas verify authorization and Git ancestry
 before advancing the same ref. Divergent updates leave the selected head in
 place and report the competing update IDs. After merging the commits in Git,
 publish from one of the selected heads with `--merge-update OTHER_UPDATE_ID`
@@ -643,7 +616,8 @@ Run `sh cli/test/self-host.sh` from a clean, committed APDS checkout. Use
 if they are in use. The test makes temporary checkouts, starts two independent
 nodes, and prints the commands and commit IDs it verifies.
 
-Run `sh cli/test/push.sh` to check push authorization, publication, and recovery.
+Run `sh cli/test/git-remote.sh` to check clone, push and pull over `anproto://`,
+writer grants, offline retry, and conflicting heads.
 
 Run `sh cli/test/backend-http.sh` to check structured Git reads, raw downloads, Social, and the absence of legacy UI routes.
 
@@ -689,24 +663,25 @@ Run `sh cli/test/core-imports.sh` to check that the core modules stay platform-f
 ANBot serves Git transport, structured Git reads, raw downloads, Social, and
 replication endpoints. Run [Wiredove](https://github.com/evbogue/wiredove) as
 the web frontend and set its `WORKSPACE_GIT_UPSTREAM` to the internal ANBot
-origin. When enabling pushes, set ANBot's `--push-origin` to the public
-Wiredove origin. Existing service configurations may still pass `--headless`.
+origin.
 
 [Wiredove migration work order](https://github.com/evbogue/wiredove/blob/work/workspace-git-browser/docs/workspace/MIGRATION_WORK_ORDER.md)
-### Clone and pull by signed hash
+#### Clone and pull by signed hash
 
 Point `ANBOT_APDS_ORIGIN` at a local APDS relay. Set `ANBOT_GIT_PEERS` to
 comma-separated WebSocket relay URLs or pass repeatable `--peer` flags.
 `apds clone <repository-hash> [directory]` recovers the selected branch;
 the same command with a signed update hash checks out that exact revision
-detached, even after the branch advances. Each checkout records its repository
-and ref in local Git config. A branch checkout supports `apds pull`, which
-mirrors the verified ref into the checkout without rewriting local history.
+detached, even after the branch advances. The checkout's `origin` is
+`anproto://<repository-hash>` and a branch checkout tracks it, so `git pull` and
+`git push` work through [the Git helper](#plain-git-over-anproto). The helper
+reads its peers from `ANBOT_GIT_PEERS` or `anproto.peer`; `--peer` flags apply
+only to the clone itself.
 
 By default, hash clones keep reader state under
 `~/.local/state/apds-git/<hash>`; use `--data` for a dedicated location.
-An interrupted pull retains verified records and chunks in local APDS.
-Retry with the same data directory and a peer that has the missing bytes.
+An interrupted clone or pull retains verified records and chunks in local APDS.
+Retry with a peer that has the missing bytes.
 The last failure in `sync-status.json` can identify a missing signed record,
 manifest, or chunk; a served ref stays on the last verified revision until
 its successor has been verified. Git's normal clone/fetch remains available

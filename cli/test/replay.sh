@@ -16,9 +16,9 @@
 # - Interrupted publication (killed before the selection write) leaves
 #   the previous commit cloneable: test/self-host.sh.
 # - Serving-cache deletion and restart serving the same selection:
-#   test/sync.sh restart paths, test/push.sh, test/self-host.sh.
-# - Push authorization (forged challenge proof, wrong branch, legacy JSON
-#   post): test/push.sh.
+#   test/sync.sh restart paths, test/self-host.sh.
+# - Wrong-branch pushes and writer authorization: test/git-remote.sh.
+# - Legacy JSON post rejection: test/backend-http.sh.
 #
 # What this script adds:
 # (a) publish v3 on A while A is not serving, then a manual sync from B

@@ -45,7 +45,7 @@ id=$(field "$tmp/base" repoId)
 repo=$(node -pe 'Buffer.from(process.argv[1], "base64").toString("base64url")' "$id")
 node "$cli" writers --data "$tmp/upstream" --identity-data "$tmp/owner" \
   --allow "$(cat "$tmp/fork-key")" >/dev/null
-node "$cli" serve --data "$tmp/upstream" --identity-data "$tmp/owner" --port "$gateway" >"$tmp/url" &
+node "$cli" serve --data "$tmp/upstream" --port "$gateway" >"$tmp/url" &
 gateway_pid=$!
 pids="$pids $gateway_pid"
 for try in 1 2 3 4 5; do if [ -s "$tmp/url" ]; then break; fi; sleep 1; done
@@ -176,7 +176,7 @@ test "$(git -C "$tmp/checkout-c" rev-parse HEAD)" = "$tip"
 cmp "$tmp/source/payload.bin" "$tmp/checkout-c/payload.bin"
 git -C "$tmp/checkout-c" fsck --full
 if [ "${ANBOT_TEST_BROWSER_ACCEPTANCE:-0}" = 1 ] && [ -n "${ANBOT_TEST_APP_CHECKOUT:-}" ]; then
-  ANBOT_APDS_ORIGIN="http://127.0.0.1:$b" node "$cli" serve --data "$tmp/reader-b" --identity-data "$tmp/outsider" --port "$gateway" >"$tmp/reader-url" &
+  ANBOT_APDS_ORIGIN="http://127.0.0.1:$b" node "$cli" serve --data "$tmp/reader-b" --port "$gateway" >"$tmp/reader-url" &
   pids="$pids $!"
   for try in 1 2 3 4 5; do if [ -s "$tmp/reader-url" ]; then break; fi; sleep 1; done
   node "$root/cli/test/browser-resume.mjs" "$ANBOT_TEST_APP_CHECKOUT" "$tmp" "$origin" "$repo" "$b" "$c"

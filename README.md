@@ -47,8 +47,9 @@ dependencies with `npm ci`, then run `npm link` to put `apds` on your PATH.
 You can also run `node cli/apds.mjs` directly from this checkout.
 
 - `APDS_DATA_DIR=/path/to/relay apds relay` starts the Node relay.
-- `apds serve --data /path/to/identity` serves a selected Git repository.
-- `apds post`, `apds push`, and `apds sync` run client-side operations.
+- `apds serve --data /path/to/identity` serves a selected Git repository read-only.
+- `apds post` and `apds sync` run client-side operations.
+- `git clone anproto://REPOSITORY_HASH`, `git pull`, and `git push` move code.
 
 Reuse your existing identity directory and relay configuration. See the
 [CLI guide](cli/README.md) for Git, publishing, and replication examples.

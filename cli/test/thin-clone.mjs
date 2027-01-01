@@ -1,12 +1,12 @@
 // A clone downloads the bundles its head needs, not every published bundle,
 // and stays usable for publishing and for cloning an exact older update.
-// Every push path then adds only the changed objects.
+// A Git push then adds only the changed objects.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -107,7 +107,7 @@ try {
   assert.equal((await apds(pinnedReader, 'clone', recordPath(first.updateId), exact,
     '--data', join(scratch, 'exact-state'), '--peer', writer.ws)).commit, first.commit)
   assert.equal(await readFile(join(exact, 'note'), 'utf8'), 'first')
-  const gateway = await service(port => [cli, 'serve', '--headless', '--data', state, '--port', String(port)],
+  const gateway = await service(port => [cli, 'serve', '--data', state, '--port', String(port)],
     () => ({ ANBOT_APDS_ORIGIN: writer.http }), '/sync/status')
   const overHttp = (update, name) => apds(httpReader, 'clone', '--data', join(scratch, 'http-state'),
     '--repo=' + repo, '--peer', gateway.http, '--update=' + update.updateId, join(scratch, name))
@@ -116,8 +116,7 @@ try {
   // The head is already selected here; the pinned bundle must still arrive.
   assert.equal((await overHttp(first, 'http-first')).commit, first.commit)
   assert.equal(await readFile(join(scratch, 'http-first', 'note'), 'utf8'), 'first')
-  // Direct peer pushes, writer-server pushes and merges of older branches all
-  // store small increments on a large checkpoint.
+  // Git pushes and merges of older branches store small increments on a large checkpoint.
   const big = join(scratch, 'big')
   const bigState = join(scratch, 'big-state')
   const agent = join(scratch, 'agent')
@@ -135,12 +134,19 @@ try {
     const { size } = JSON.parse(await readFile(join(store.blocks, bundle.id), 'utf8'))
     assert(size < 20000, 'An increment must hold only the changed objects, not ' + size + ' bytes')
   }
-  const pushTo = () => apds(reader, 'push', '--data', join(scratch, 'agent-state'), '--identity-data', agent,
-    '--repo', bigRepo, '--source', big, '--branch', 'main', '--peer', writer.ws)
+  const bin = join(scratch, 'bin')
+  await mkdir(bin)
+  await symlink(join(root, 'cli/git-remote-anproto.mjs'), join(bin, 'git-remote-anproto'))
+  git(big, 'remote', 'add', 'anproto', 'anproto://' + bigRepo)
+  const push = async () => {
+    await run('git', ['-C', big, 'push', '-q', 'anproto', 'main'], { env: { ...env,
+      PATH: bin + ':' + env.PATH, ANBOT_APDS_ORIGIN: writer.http, ANBOT_GIT_PEERS: writer.ws,
+      ANPROTO_ANNOUNCE_IDENTITY: agent } })
+    const state = join(home, '.local/state/apds-git', bigRepo, 'selected.json')
+    return JSON.parse(await readFile(state, 'utf8')).updateId
+  }
   await commit(big, 'direct push')
-  const direct = await pushTo()
-  assert.equal(direct.peers[0].confirmed, true)
-  await increment(writer, direct.updateId)
+  await increment(writer, await push())
   git(big, 'branch', 'older', base.commit)
   git(big, 'switch', '-q', 'older')
   await writeFile(join(big, 'side'), 'side')
@@ -148,25 +154,15 @@ try {
   git(big, 'commit', '-qm', 'side')
   git(big, 'switch', '-q', 'main')
   git(big, 'merge', '-q', '--no-ff', '--no-edit', 'older')
-  const mergedPush = await pushTo()
-  assert.equal(mergedPush.peers[0].confirmed, true)
-  await increment(writer, mergedPush.updateId)
-  await apds(writer, 'sync', '--data', bigState, '--repo', bigRepo, '--peer', writer.ws)
-  const bigGateway = await service(port => [cli, 'serve', '--headless', '--enable-push', '--data', bigState, '--port', String(port)],
-    () => ({ ANBOT_APDS_ORIGIN: writer.http }), '/sync/status')
-  const served = await commit(big, 'writer push')
-  await run(process.execPath, [cli, 'push', '--data', agent, '--url', bigGateway.http + '/git/' + bigRepo + '.git',
-    '--source', big, '--branch', 'main'], { env: { ...env, ANBOT_APDS_ORIGIN: writer.http } }).catch(error => {
-    // Only the optional feed post may fail; the Git advance is checked below.
-    if (!/Git push succeeded/.test(error.stderr)) throw error
-  })
+  await increment(writer, await push())
+  const served = git(big, 'rev-parse', 'HEAD')
   const fresh = join(scratch, 'big-clone')
   const final = await apds(empty, 'clone', bigRepo, fresh, '--data', join(scratch, 'big-clone-state'), '--peer', writer.ws)
   assert.equal(final.commit, served)
   await increment(empty, final.update)
   git(fresh, 'fsck', '--full')
-  assert.equal(git(fresh, 'rev-list', '--count', 'HEAD'), '5')
-  console.log('PASS: direct, merge and writer pushes store only changed objects and clone cleanly')
+  assert.equal(git(fresh, 'rev-list', '--count', 'HEAD'), '4')
+  console.log('PASS: direct and merge pushes store only changed objects and clone cleanly')
   console.log('PASS: thin clone, publish from it to an empty peer, and exact older updates over WebSocket and HTTP')
 } finally {
   await Promise.all(services.map(async child => {
