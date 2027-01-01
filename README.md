@@ -214,6 +214,10 @@ endpoints for `/git/<repo-hash>.git` to that relay, preserving the query string
 and the `Git-Protocol` header. The URL identifies the repository by its full
 base64url hash; no repository slug or separate port is needed.
 
+After a restart the relay verifies each listed repository again before serving it.
+Until then its clone URL returns `503` with `Retry-After`. On a small server this
+can take about a minute, so retry before treating a new release as broken.
+
 The relay replicates signed updates and missing bundle blobs in the background.
 A single serialized job prepares and verifies local bare Git repositories.
 Clone and fetch only use those prepared copies; they never contact upstream.
