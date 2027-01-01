@@ -4,7 +4,8 @@
 // commit; the server verifies the announcement before issuing a short
 // lived bearer token for the push. Git records themselves are Wiredove
 // messages; JSON content is rejected everywhere.
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   base64Decode, base64Encode, importAuthorKey, parseJson, requireThat, signBytes,
   utf8Encode, verifyBytes
@@ -113,9 +114,10 @@ export async function pushWithIdentity(identity, remote, source, branch, profile
   requireThat(accepted.ok, 'Push access denied for ' + identity.author)
   const { token } = await accepted.json()
   requireThat(/^[A-Za-z0-9_-]{43}$/.test(token), 'Invalid push token')
-  const result = spawnSync('git', ['-C', source, 'push', '--porcelain', '--', url.href,
+  // Keep the event loop running during the transfer. A blocked process cannot
+  // see a server close its idle connections, and would reuse a dead one later.
+  const child = spawn('git', ['-C', source, 'push', '--porcelain', '--', url.href,
     `${commit}:${ref}`], {
-    encoding: 'utf8',
     stdio: ['inherit', 'pipe', 'inherit'],
     env: {
       ...process.env, GIT_CONFIG_COUNT: '3', GIT_TERMINAL_PROMPT: '0',
@@ -124,10 +126,12 @@ export async function pushWithIdentity(identity, remote, source, branch, profile
       GIT_CONFIG_KEY_2: 'http.followRedirects', GIT_CONFIG_VALUE_2: 'false'
     }
   })
-  if (result.error) throw result.error
-  process.stdout.write(result.stdout)
-  requireThat(result.status === 0, 'Git push failed')
-  const changed = result.stdout.split('\n').some(line => {
+  let output = ''
+  child.stdout.setEncoding('utf8').on('data', chunk => { output += chunk })
+  const [status] = await once(child, 'close')
+  process.stdout.write(output)
+  requireThat(status === 0, 'Git push failed')
+  const changed = output.split('\n').some(line => {
     const [status, refs] = line.split('\t')
     return [' ', '*', '+'].includes(status) && refs === `${commit}:${ref}`
   })
