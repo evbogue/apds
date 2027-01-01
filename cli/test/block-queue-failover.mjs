@@ -123,7 +123,7 @@ async function exercise() {
     await git('-C', checkout, 'add', '.')
     await git('-C', checkout, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'base')
     const publish = async () => JSON.parse((await run(process.execPath, [cli, 'publish', '--data', state,
-      '--source', checkout, '--branch', 'main', '--incremental'])).stdout)
+      '--source', checkout, '--branch', 'main'])).stdout)
     const checkpoint = await publish()
     const added = randomBytes(640 * 1024)
     await writeFile(join(checkout, 'increment.bin'), added)

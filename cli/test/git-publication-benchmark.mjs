@@ -209,7 +209,7 @@ try {
     const peerUrl = 'ws://127.0.0.1:' + peerWire.port
     const published = JSON.parse(await cmd(process.execPath, [cli, 'publish', '--data', data,
       '--source', source, '--branch', 'main', '--name', 'p1-fixture',
-      ...(incremental ? ['--incremental'] : ['--peer', peerUrl])], { ANBOT_APDS_ORIGIN: writer.origin }))
+      ...(incremental ? [] : ['--full', '--peer', peerUrl])], { ANBOT_APDS_ORIGIN: writer.origin }))
     let verifiedPullMs
     if (incremental) {
       const expectedRepo = Buffer.from(published.repoId, 'base64').toString('base64url')

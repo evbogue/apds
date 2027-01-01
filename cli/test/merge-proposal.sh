@@ -78,6 +78,11 @@ git clone -q --no-hardlinks "$tmp/source" "$tmp/fork-source"
 node -e "require('node:fs').writeFileSync(process.argv[1], require('node:crypto').randomBytes(750000))" "$tmp/fork-source/payload.bin"
 commit "$tmp/fork-source" fork-change
 node "$cli" publish --data "$tmp/fork" --identity-data "$tmp/fork-owner" \
+  --source "$tmp/fork-source" --branch main >/dev/null
+# A second fork push is incremental, while its acceptance needs a full bundle.
+printf 'follow-up\n' >>"$tmp/fork-source/document.txt"
+commit "$tmp/fork-source" follow-up
+node "$cli" publish --data "$tmp/fork" --identity-data "$tmp/fork-owner" \
   --source "$tmp/fork-source" --branch main >"$tmp/fork-head"
 tip=$(field "$tmp/fork-head" commit)
 node --input-type=module - "$root" "$tmp" "$origin" <<'JS'
@@ -130,6 +135,7 @@ assert.equal(signer, owner.author)
 const pin = JSON.parse(readFileSync(dir + '/fork-head', 'utf8'))
 assert.equal(fields.commit, pin.commit)
 assert.equal(fields.proposal, proposal)
+assert.equal(fields.bundle.format, 'andfs-v1')
 const post = record => fetch(gateway, { method: 'POST', body: JSON.stringify(record) })
 assert.equal((await post(await createGitRecord(await loadIdentity(dir + '/outsider'), fields))).status, 400)
 // When a built App is supplied, the browser performs this write instead.

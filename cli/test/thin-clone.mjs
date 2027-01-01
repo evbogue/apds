@@ -1,5 +1,6 @@
 // A clone downloads the bundles its head needs, not every published bundle,
 // and stays usable for publishing and for cloning an exact older update.
+// Every push path then adds only the changed objects.
 import assert from 'node:assert/strict'
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -74,7 +75,7 @@ try {
   const updates = []
   for (const text of ['first', 'second', 'third']) {
     await commit(source, text)
-    updates.push(await apds(writer, 'publish', '--data', state, '--source', source, '--branch', 'main', '--name', 'thin'))
+    updates.push(await apds(writer, 'publish', '--data', state, '--source', source, '--branch', 'main', '--name', 'thin', '--full'))
   }
   const [first, second, third] = updates
   const repo = recordPath(first.repoId)
@@ -115,6 +116,57 @@ try {
   // The head is already selected here; the pinned bundle must still arrive.
   assert.equal((await overHttp(first, 'http-first')).commit, first.commit)
   assert.equal(await readFile(join(scratch, 'http-first', 'note'), 'utf8'), 'first')
+  // Direct peer pushes, writer-server pushes and merges of older branches all
+  // store small increments on a large checkpoint.
+  const big = join(scratch, 'big')
+  const bigState = join(scratch, 'big-state')
+  const agent = join(scratch, 'agent')
+  execFileSync('git', ['init', '-q', '-b', 'main', '--object-format=sha1', big], { env })
+  await writeFile(join(big, 'large.bin'), randomBytes(600000))
+  await commit(big, 'large')
+  const { stdout: key } = await run(process.execPath, [cli, 'identity', '--data', agent], { env: { ...env, ANBOT_APDS_ORIGIN: writer.http } })
+  const base = await apds(writer, 'publish', '--data', bigState, '--source', big, '--branch', 'main', '--name', 'big')
+  await apds(writer, 'writers', '--data', bigState, '--allow', key.trim())
+  const bigRepo = recordPath(base.repoId)
+  const increment = async (store, updateId) => {
+    const { records: [record] } = await (await fetch(store.http + '/records/sync?' + new URLSearchParams({ id: updateId }))).json()
+    const { bundle } = (await verifyGitRecord(record, recordAuthor(record))).body
+    assert.equal(bundle.format, 'andfs-git-increment-v1')
+    const { size } = JSON.parse(await readFile(join(store.blocks, bundle.id), 'utf8'))
+    assert(size < 20000, 'An increment must hold only the changed objects, not ' + size + ' bytes')
+  }
+  const pushTo = () => apds(reader, 'push', '--data', join(scratch, 'agent-state'), '--identity-data', agent,
+    '--repo', bigRepo, '--source', big, '--branch', 'main', '--peer', writer.ws)
+  await commit(big, 'direct push')
+  const direct = await pushTo()
+  assert.equal(direct.peers[0].confirmed, true)
+  await increment(writer, direct.updateId)
+  git(big, 'branch', 'older', base.commit)
+  git(big, 'switch', '-q', 'older')
+  await writeFile(join(big, 'side'), 'side')
+  git(big, 'add', '.')
+  git(big, 'commit', '-qm', 'side')
+  git(big, 'switch', '-q', 'main')
+  git(big, 'merge', '-q', '--no-ff', '--no-edit', 'older')
+  const mergedPush = await pushTo()
+  assert.equal(mergedPush.peers[0].confirmed, true)
+  await increment(writer, mergedPush.updateId)
+  await apds(writer, 'sync', '--data', bigState, '--repo', bigRepo, '--peer', writer.ws)
+  const bigGateway = await service(port => [cli, 'serve', '--headless', '--enable-push', '--data', bigState, '--port', String(port)],
+    () => ({ ANBOT_APDS_ORIGIN: writer.http }), '/sync/status')
+  const served = await commit(big, 'writer push')
+  await run(process.execPath, [cli, 'push', '--data', agent, '--url', bigGateway.http + '/git/' + bigRepo + '.git',
+    '--source', big, '--branch', 'main'], { env: { ...env, ANBOT_APDS_ORIGIN: writer.http } }).catch(error => {
+    // Only the optional feed post may fail; the Git advance is checked below.
+    if (!/Git push succeeded/.test(error.stderr)) throw error
+  })
+  const fresh = join(scratch, 'big-clone')
+  const final = await apds(empty, 'clone', bigRepo, fresh, '--data', join(scratch, 'big-clone-state'), '--peer', writer.ws)
+  assert.equal(final.commit, served)
+  await increment(empty, final.update)
+  git(fresh, 'fsck', '--full')
+  assert.equal(git(fresh, 'rev-list', '--count', 'HEAD'), '5')
+  console.log('PASS: direct, merge and writer pushes store only changed objects and clone cleanly')
   console.log('PASS: thin clone, publish from it to an empty peer, and exact older updates over WebSocket and HTTP')
 } finally {
   await Promise.all(services.map(async child => {

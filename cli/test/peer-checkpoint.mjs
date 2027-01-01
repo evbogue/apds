@@ -92,7 +92,7 @@ async function exercise() {
   }).then(({ stdout }) => JSON.parse(stdout))
   const publish = (peer, incremental = true) => invoke([
     '--source', source, '--branch', 'main', '--name', 'peer-checkpoint', '--peer', peer,
-    ...(incremental ? ['--incremental'] : [])
+    ...(incremental ? [] : ['--full'])
   ])
   const revise = async step => {
     await writeFile(join(source, 'README.md'), 'revision ' + step + '\n')
@@ -224,6 +224,7 @@ async function browserExports(replica, gate, repo, binary, revisions) {
         const pin = 'update:' + recordPath(revision.updateId)
         await page.goto(app + '/#git/' + repo + '?' + new URLSearchParams({ rev: pin }))
         await page.getByRole('link', { name: 'Permalink at commit ' + commit }).waitFor()
+        await page.getByText('Repository actions', { exact: true }).click()
         const download = page.waitForEvent('download')
         await page.getByRole('button', { name: 'Download bundle' }).click()
         const file = join(fixture, kind + '.bundle')

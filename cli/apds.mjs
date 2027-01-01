@@ -45,7 +45,7 @@ import { serveGit } from './git-http-backend.mjs'
 const help = `Usage:
   apds relay   Start the Node relay (requires APDS_DATA_DIR)
   apds init    --data DIR --name NAME [--branch BRANCH] Create an empty repository
-  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--incremental] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
+  apds publish --data DIR --source CHECKOUT --branch BRANCH [--name NAME] [--full] [--merge-update ID ... | --accept-proposal ID] [--identity-data DIR] [--peer WS_URL ...] [--host HOST] [--port PORT]
   apds publish --data DIR --retry-update ID --peer WS_URL [--peer WS_URL ...]
   apds fork HASH [directory] [--name NAME] [--peer WS_URL ...]
   apds publish | apds propose   (inside a fork checkout)
@@ -824,7 +824,7 @@ async function main() {
     Object.assign(options, {
       source: { type: 'string' }, branch: { type: 'string' }, name: { type: 'string' },
       'merge-update': { type: 'string', multiple: true }, 'accept-proposal': { type: 'string' },
-      incremental: { type: 'boolean' }, 'retry-update': { type: 'string' },
+      full: { type: 'boolean' }, 'retry-update': { type: 'string' },
       peer: { type: 'string', multiple: true }
     })
   }
@@ -1414,7 +1414,7 @@ async function main() {
   }
 
   if (values['retry-update']) {
-    requireThat(values.peer?.length && !values.source && !values.branch && !values.incremental &&
+    requireThat(values.peer?.length && !values.source && !values.branch && !values.full &&
       !values['merge-update'] && !values['accept-proposal'],
     'Use --retry-update with --data and --peer')
     const selected = await createFsStore(root).getSelection()
@@ -1435,7 +1435,7 @@ async function main() {
   const identity = await gitIdentity(true)
   const result = await publish(root, identity, source, values.branch, values.name ?? basename(source),
     undefined, undefined, values['merge-update'], values['accept-proposal'],
-    { incremental: values.incremental })
+    { full: values.full })
   const peers = values.peer?.length
     ? await replicateToPeers(root, values.peer,
         [result.repoId, result.updateId, values['accept-proposal']], result.repoId, result.updateId)

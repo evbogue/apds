@@ -91,9 +91,9 @@ repository served at the clone URL. Its `ref` must start with `refs/heads/`
 and pass Git branch-ref validation. Reject duplicate member names in record
 containers. JSON content is rejected: readers accept only Wiredove messages.
 
-## Incremental Git bundles (P1, pre-rollout)
+## Incremental Git bundles
 
-Existing `andfs-v1` descriptors are full checkpoints. They contain no
+`andfs-v1` descriptors are full checkpoints. They contain no
 prerequisites and need no earlier Git payload, even if they have a signed
 `previous` update. Their hashes and signed records are unchanged.
 
@@ -103,7 +103,7 @@ An incremental Git bundle uses this descriptor inside its signed `git-update`:
 bundle:
   format: andfs-git-increment-v1
   id: <AndFS manifest hash>
-  baseCommit: <one 40-character SHA-1 prerequisite>
+  baseCommit: <40-character SHA-1 commit of the predecessor>
 previous: <exact predecessor git-update record ID>
 ```
 
@@ -113,7 +113,8 @@ the manifest hashes the exact Git bundle bytes and describes their chunks.
 No separately mutable base hint is accepted. A reader must independently
 authorize the signed predecessor in the same repository and ref, and its commit
 must exactly equal `baseCommit`. The Git bundle must advertise only the signed
-tip/ref and declare exactly one prerequisite, equal to `baseCommit`. A root,
+tip/ref and declare `baseCommit` as a prerequisite. Git can declare more when a
+merge joins an older branch. Each must be an ancestor of `baseCommit`. A root,
 conflict resolution or proposal acceptance must continue using a full bundle.
 
 For a cold read, walk the signed predecessor links to the closest full
@@ -124,14 +125,14 @@ checkpoint before emitting a 33rd increment, or sooner if the next candidate
 would make cumulative incremental bundle bytes reach the serialized bytes of
 the last verified checkpoint. The budget excludes indexes and transport
 framing. The writer uses a full bundle when it cannot establish the byte budget
-or Git declares prerequisites other than the exact signed predecessor. Import
+or Git declares a prerequisite outside the signed predecessor's history. Import
 the checkpoint and increments in order into a staged repository, checking exact prerequisites and advertised
 heads, fast-forward ancestry, and object connectivity. A failed import or
 authorization check must not advance an existing served ref.
 
-Writers produce full bundles by default. Use `apds publish --incremental`
-to enable incremental writes for that publication. Omitting the flag on the
-next advance writes a full checkpoint. Node CLI pull selects incremental tips
+Writers produce incremental bundles by default. `apds publish --full` writes a
+full checkpoint for that publication. Accepting a proposal whose fork head is
+incremental stores a full bundle of the proposed commit first. Node CLI pull selects incremental tips
 through the Git materialization verifier. Block-only readers use full
 checkpoints. Browser clients can request
 `GET /api/git/<repository>/bundle?rev=update:<signed-update-id>` from a Git

@@ -71,6 +71,13 @@ async function verifyAcceptedProposal(read, repoId, owner, update, signer, gitRe
   for (const [parent, child] of verified.forkEdges) verifyFastForward(gitRepo, parent, child)
 }
 
+// Git names every boundary commit as a prerequisite, so merging an older branch
+// adds some beyond the base. They are safe when the signed base contains them.
+function prerequisitesWithin(repository, prerequisites, base) {
+  return prerequisites.includes(base) && prerequisites.every(commit => commit === base ||
+    gitOrNull(repository, 'merge-base', '--is-ancestor', commit, base) !== null)
+}
+
 function initBare(directory, repository) {
   git(directory, 'init', '--bare', '--template=', '--object-format=sha1', repository)
 }
@@ -139,7 +146,7 @@ async function materialize(root, selection, directory, store = createFsStore(roo
       const prerequisites = readBundlePrerequisites(bundle)
       const incremental = body.bundle.format === incrementalBundleFormat
       requireThat(incremental
-        ? prerequisites.length === 1 && prerequisites[0] === body.bundle.baseCommit
+        ? prerequisitesWithin(bare, prerequisites, body.bundle.baseCommit)
         : prerequisites.length === 0, 'Bundle prerequisites do not match the signed update')
       git(bare, 'bundle', 'verify', bundle)
       requireThat(git(bare, 'bundle', 'list-heads', bundle) ===
@@ -197,7 +204,7 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { incremental = false, profileRoot = root } = {}) {
+export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { full = false, profileRoot = root } = {}) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
@@ -238,7 +245,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       verifyFastForward(snapshot, selected.commit, commit)
       await verifyAcceptedProposal(read, previous.repoId, owner,
         { proposal, previous: previous.updateId, ref, commit, policy: policyId }, identity.author, snapshot)
-      if (incremental && !proposal && !mergeParents.length && selected.commit !== commit) {
+      if (!full && !proposal && !mergeParents.length && selected.commit !== commit) {
         const plan = await bundlePayloadPlan(signedUpdate,
           id => readAuthorizedUpdate(read, previous.repoId, owner, id))
         if (plan.length <= maxBundleIncrements) {
@@ -279,7 +286,7 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       } catch {
         // A candidate outside the supported header format needs a full bundle.
       }
-      if (prerequisites?.length !== 1 || prerequisites[0] !== candidateBase ||
+      if (!prerequisites || !prerequisitesWithin(snapshot, prerequisites, candidateBase) ||
         checkpointDue(checkpointBytes, incrementBytes, statSync(bundle).size)) {
         rmSync(bundle)
         candidateBase = undefined
@@ -537,8 +544,8 @@ export async function selectedRepositoryById(root, repoHash, verified, { allowFa
 }
 
 // Prepare an unsigned, exact candidate for an upstream writer to review and
-// sign in the browser. A self-contained fork bundle can be reused only when
-// it names the very same target ref; other cases require a new bundle.
+// sign in the browser. A full fork bundle can be reused only when it names the
+// very same target ref. An incremental fork head gets a new full bundle.
 export async function prepareMergeAcceptance(root, repoHash, proposalId, verified) {
   const store = createFsStore(root)
   const read = id => readSignedGitRecord(store, id)
@@ -561,6 +568,19 @@ export async function prepareMergeAcceptance(root, repoHash, proposalId, verifie
     const { bare } = await repositoryAtUpdate(root, recordPath(proposal.fork.id), proposal.fork.update, directory)
     await verifyAcceptedProposal(read, selected.repoId, selected.owner, fields, selected.owner, bare)
     requireThat(git(bare, 'rev-parse', selected.ref) === fields.commit, 'Fork commit does not match the proposal')
+    if (tip.bundle.format !== fullBundleFormat) {
+      // An acceptance needs a full bundle. Pack output can vary, so remember the
+      // one offered for review: the signed acceptance must name the same bundle.
+      const prepared = 'proposal-bundle-' + recordPath(proposalId) + '.json'
+      let id = readState(root, prepared)?.id
+      if (!id) {
+        const file = join(directory, 'acceptance.bundle')
+        git(bare, 'bundle', 'create', file, selected.ref)
+        id = await storeBundle(root, file)
+        if (!persist(root, prepared, JSON.stringify({ id }))) ({ id } = readState(root, prepared))
+      }
+      fields.bundle = { format: fullBundleFormat, id }
+    }
   } finally { rmSync(directory, { recursive: true, force: true }) }
   return { owner: selected.owner, fields }
 }

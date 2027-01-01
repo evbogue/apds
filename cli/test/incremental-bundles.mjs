@@ -292,7 +292,7 @@ try {
   assert.equal(git(pinned.bare, 'show', ref + ':note'), 'genesis')
   git(pinned.bare, 'fsck', '--full')
   // A tiny checkpoint followed by a larger candidate must rotate before
-  // the count limit, even when the publisher requested incremental writes.
+  // the count limit.
   const budgetSource = join(scratch, 'budget-source')
   const budgetState = join(scratch, 'budget-state')
   await mkdir(budgetState)
@@ -301,7 +301,7 @@ try {
   git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     'commit', '--allow-empty', '-qm', 'tiny checkpoint')
   const publishBudget = () => publish(budgetState, budgetIdentity, budgetSource, 'main',
-    'byte-budget', undefined, undefined, [], undefined, { incremental: true })
+    'byte-budget')
   const budgetBase = await publishBudget()
   await writeFile(join(budgetSource, 'fixture'), Buffer.from(Array.from({ length: 2048 }, (_, i) => i % 251)))
   git(budgetSource, 'add', 'fixture')
@@ -312,8 +312,8 @@ try {
   assert.equal(budgetHead.previous, budgetBase.updateId)
   assert.equal(budgetHead.bundle.format, fullBundleFormat)
 
-  // Git may declare an extra prerequisite when a merge joins a side branch
-  // forked before the selected tip. Publish a full checkpoint in that case.
+  // Git declares an extra prerequisite when a merge joins a side branch forked
+  // before the selected tip. The signed base contains it, so stay incremental.
   git(budgetSource, 'branch', 'side', budgetBase.commit)
   await writeFile(join(budgetSource, 'fixture'), randomBytes(8192))
   git(budgetSource, 'add', 'fixture')
@@ -332,7 +332,33 @@ try {
   assert.equal(bundlePrerequisites(header).length, 2)
   const mergeUpdate = await publishBudget()
   const mergeHead = await readGitRecord(budgetState, budgetIdentity.author, mergeUpdate.updateId)
-  assert.equal(mergeHead.bundle.format, fullBundleFormat)
+  assert.equal(mergeHead.bundle.format, incrementalBundleFormat)
+  const mergedDirectory = join(scratch, 'merged')
+  await mkdir(mergedDirectory)
+  const merged = await repositoryAtUpdate(budgetState, Buffer.from(mergeUpdate.repoId, 'base64').toString('base64url'),
+    mergeUpdate.updateId, mergedDirectory)
+  assert.equal(merged.commit, mergeUpdate.commit)
+  git(merged.bare, 'fsck', '--full')
+
+  // A prerequisite outside the signed base's history must fail closed.
+  git(budgetSource, 'switch', '-qc', 'foreign', mergeBase.commit)
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-qm', 'unpublished')
+  const foreign = git(budgetSource, 'rev-parse', 'HEAD')
+  git(budgetSource, 'switch', '-q', 'main')
+  git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'merge', '--no-ff', '--no-edit', 'foreign')
+  const foreignBundle = join(scratch, 'foreign.bundle')
+  git(budgetSource, 'bundle', 'create', foreignBundle, ref, '^' + mergeUpdate.commit, '^' + foreign)
+  assert(bundlePrerequisites(await readFile(foreignBundle, 'utf8')).includes(foreign))
+  const foreignUpdate = await writeGitRecord(budgetState, budgetIdentity, { anbot: 1, type: 'git-update',
+    repo: { format: 'anproto', id: mergeUpdate.repoId }, ref, objectFormat: 'sha1',
+    commit: git(budgetSource, 'rev-parse', 'HEAD'), previous: mergeUpdate.updateId,
+    bundle: { format: incrementalBundleFormat, id: await storeBundle(budgetState, foreignBundle), baseCommit: mergeUpdate.commit } })
+  const foreignDirectory = join(scratch, 'foreign')
+  await mkdir(foreignDirectory)
+  await assert.rejects(repositoryAtUpdate(budgetState, Buffer.from(mergeUpdate.repoId, 'base64').toString('base64url'),
+    foreignUpdate, foreignDirectory), /prerequisites/)
   console.log('Incremental reading: restart, corruption recovery, revoked writer, full-write rollback, HTTP clone/fetch, and offline archive passed')
 } finally {
   for (const relay of relays) relay.kill()
