@@ -95,7 +95,7 @@ wait_http "http://127.0.0.1:$shim_port/records/sync"
 GIT_ALLOW_PROTOCOL= ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" \
   --peer "ws://127.0.0.1:$shim_port" "--repo=$repo_id"
 grep -qF 'Dropped WebSocket on AndFS block request' "$scratch/shim.log"
-ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" --headless &
+ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" &
 pids="$pids $!"
 wait_http "http://127.0.0.1:$peer_git/sync/status"
 reader_pid=$!
@@ -130,19 +130,14 @@ ANBOT_APDS_ORIGIN="$fresh_origin" ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" \
   node "$seed/cli/apds.mjs" clone "$repo_id" "$scratch/pull-checkout" --data "$scratch/pull-state"
 test "$(git -C "$scratch/pull-checkout" rev-parse HEAD)" = "$expected"
 
-ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" serve --data "$scratch/writer" \
-  --port "$writer_git" --enable-push > "$scratch/writer.log" &
-writer_git_pid=$!
-pids="$pids $writer_git_pid"
-wait_http "http://127.0.0.1:$writer_git/sync/status"
 echo 'Second revision' >> "$scratch/source/fixture.txt"
 printf '\000\001\002\377' > "$scratch/source/payload.bin"
 git -C "$scratch/source" add fixture.txt payload.bin
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm second
 next=$(git -C "$scratch/source" rev-parse HEAD)
 tree=$(git -C "$scratch/source" rev-parse 'HEAD^{tree}')
-ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" push --data "$scratch/writer" \
-  --source "$scratch/source" --branch main --url "$clone"
+ANBOT_APDS_ORIGIN="$writer_origin" node "$cli" publish --data "$scratch/writer" \
+  --source "$scratch/source" --branch main
 update=$(node -p 'require(process.argv[1]).updateId' "$scratch/writer/selected.json")
 record_url=$(node -p 'encodeURIComponent(process.argv[1])' "$update")
 bundle=$(curl -fsS "$writer_origin/records/sync?id=$record_url" | node --input-type=module -e '
@@ -182,8 +177,8 @@ wait "$fresh_pid" 2>/dev/null || :
 
 mv "$scratch/held-manifest" "$manifest"
 ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" sync --data "$scratch/peer" --peer "$peer_ws" "--repo=$repo_id"
-kill "$writer_git_pid" "$writer_apds_pid" "$reader_pid"
-wait "$writer_git_pid" "$writer_apds_pid" "$reader_pid" 2>/dev/null || :
+kill "$writer_apds_pid" "$reader_pid"
+wait "$writer_apds_pid" "$reader_pid" 2>/dev/null || :
 start_fresh
 ANBOT_APDS_ORIGIN="$fresh_origin" ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" \
   node "$seed/cli/apds.mjs" clone "$repo_id" "$scratch/fresh-clone" --data "$scratch/fresh-state"
@@ -194,11 +189,13 @@ ANBOT_APDS_ORIGIN="$fresh_origin" ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" \
   node "$seed/cli/apds.mjs" clone "$first_update" "$scratch/pinned-clone" --data "$scratch/pinned-state"
 test "$(git -C "$scratch/pinned-clone" rev-parse HEAD)" = "$expected"
 test -z "$(git -C "$scratch/pinned-clone" symbolic-ref -q HEAD || :)"
-(cd "$scratch/pull-checkout"; ANBOT_APDS_ORIGIN="$fresh_origin" ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" \
-  node "$seed/cli/apds.mjs" pull)
+mkdir "$scratch/bin" "$scratch/home"
+ln -s "$seed/cli/git-remote-anproto.mjs" "$scratch/bin/git-remote-anproto"
+HOME="$scratch/home" PATH="$scratch/bin:$PATH" ANBOT_APDS_ORIGIN="$fresh_origin" \
+  ANBOT_GIT_PEERS="ws://127.0.0.1:$peer_store" git -C "$scratch/pull-checkout" pull -q --ff-only
 test "$(git -C "$scratch/pull-checkout" rev-parse HEAD)" = "$next"
 rm -rf "$scratch/peer/cache"
-ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" --headless &
+ANBOT_APDS_ORIGIN="$peer_origin" node "$seed/cli/apds.mjs" serve --data "$scratch/peer" --port "$peer_git" &
 pids="$pids $!"
 wait_http "$commit_url?rev=$next"
 test "$(git ls-remote "$git_url" refs/heads/main | cut -f1)" = "$next"

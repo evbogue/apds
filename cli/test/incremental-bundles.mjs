@@ -84,7 +84,7 @@ async function startRelay(folder) {
 async function startGitGateway(folder, storageOrigin, repoHash) {
   const port = await sparePort()
   const gateway = spawn(process.execPath, [new URL('../apds.mjs', import.meta.url).pathname,
-    'serve', '--data', folder, '--host', '127.0.0.1', '--port', String(port), '--headless'], {
+    'serve', '--data', folder, '--host', '127.0.0.1', '--port', String(port)], {
     env: { ...process.env, ANBOT_APDS_ORIGIN: storageOrigin }, stdio: ['ignore', 'ignore', 'inherit']
   })
   relays.push(gateway)
@@ -301,7 +301,7 @@ try {
   git(budgetSource, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
     'commit', '--allow-empty', '-qm', 'tiny checkpoint')
   const publishBudget = () => publish(budgetState, budgetIdentity, budgetSource, 'main',
-    'byte-budget')
+    { name: 'byte-budget' })
   const budgetBase = await publishBudget()
   await writeFile(join(budgetSource, 'fixture'), Buffer.from(Array.from({ length: 2048 }, (_, i) => i % 251)))
   git(budgetSource, 'add', 'fixture')

@@ -123,7 +123,7 @@ async function exercise() {
     bundles.push(bundle)
   }
   await writeFile(join(readerState, 'selected.json'), await readFile(join(state, 'selected.json')))
-  await service([cli, 'serve', '--headless', '--data', readerState, '--port', String(gate)],
+  await service([cli, 'serve', '--data', readerState, '--port', String(gate)],
     origin(gate) + '/sync/status', { ANBOT_APDS_ORIGIN: origin(replica.port) })
   const repo = recordPath(current.repoId)
   const gitUrl = origin(gate) + '/git/' + repo + '.git'

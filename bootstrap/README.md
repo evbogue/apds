@@ -87,7 +87,7 @@ APDS_DATA_DIR="$PWD/../replica-state/relay" APDS_PORT=9000 node serve-node.mjs
 
 ```sh
 ANBOT_APDS_ORIGIN=http://127.0.0.1:9000 node cli/apds.mjs serve \
-  --data "$PWD/../replica-state/reader" --headless \
+  --data "$PWD/../replica-state/reader" \
   --peer "$APDS_GIT_PEER" --repo "$APDS_GIT_REPO_ID"
 ```
 

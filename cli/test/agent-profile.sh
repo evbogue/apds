@@ -51,27 +51,32 @@ cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot' --ava
 parent=$(cli post --data "$scratch/writer" --url "$bootstrap" --text 'Ready' | field id)
 reply=$(cli post --data "$scratch/pusher" --url "$bootstrap" --text 'Noted' --reply-to "$parent" --media "$scratch/avatar.png" | field id)
 cli publish --data "$scratch/writer" --source "$scratch/source" --branch main --name 'Test repo' --port "$writer_port" >"$scratch/writer.json"
-node ./apds.mjs serve --data "$scratch/writer" --port "$writer_port" --enable-push >"$scratch/writer.log" 2>&1 &
-pids="$pids $!"
-wait_http "$writer/sync/status"
+cli writers --data "$scratch/writer" --allow "$pusher_key" >/dev/null
 
 # A profile edit without --avatar keeps the current signed avatar.
 cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot v2'
 git -C "$scratch/source" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Next
-clone=$(field cloneUrl <"$scratch/writer.json")
-cli push --data "$scratch/pusher" --source "$scratch/source" --url "$clone" | tail -1 >"$scratch/pushed.json"
-post=$(field id <"$scratch/pushed.json")
-update=$(curl -fsS "$writer/sync/status" | node -pe 'JSON.parse(require("node:fs").readFileSync(0,"utf8")).selection.updateId')
-test "$(git ls-remote "$clone" HEAD | cut -f1)" = "$(git -C "$scratch/source" rev-parse HEAD)"
+# The delegated agent clones and pushes with plain Git, signing its own update.
+repo=$(node -pe 'Buffer.from(JSON.parse(require("node:fs").readFileSync(0,"utf8")).repoId,"base64").toString("base64url")' <"$scratch/writer.json")
+mkdir "$scratch/bin" "$scratch/home"
+ln -s "$cli_root/git-remote-anproto.mjs" "$scratch/bin/git-remote-anproto"
+agent_git() {
+  HOME="$scratch/home" PATH="$scratch/bin:$PATH" GIT_CONFIG_NOSYSTEM=1 \
+    ANPROTO_ANNOUNCE_IDENTITY="$scratch/pusher" ANBOT_GIT_PEERS="ws://127.0.0.1:$port" git "$@"
+}
+agent_git clone -q "anproto://$repo" "$scratch/checkout"
+git -C "$scratch/checkout" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m Next
+agent_git -C "$scratch/checkout" push -q origin main
+update=$(field updateId <"$scratch/home/.local/state/apds-git/$repo/selected.json")
 
 # Clearing a field must not revive it from older messages on the same chain.
 cli profile --data "$scratch/pusher" --url "$bootstrap" --name 'Patch bot v3' --remove-avatar
 cleared=$(cli post --data "$scratch/pusher" --url "$bootstrap" --text 'No avatar' | field id)
-node --input-type=module - "$scratch" "$writer_key" "$pusher_key" "$parent" "$reply" "$post" "$update" "$cleared" <<'JS'
+node --input-type=module - "$scratch" "$writer_key" "$pusher_key" "$parent" "$reply" "$update" "$cleared" <<'JS'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { readMessage } from './wiredove-content.mjs'
-const [scratch, writer, pusher, parent, reply, post, update, cleared] = process.argv.slice(2)
+const [scratch, writer, pusher, parent, reply, update, cleared] = process.argv.slice(2)
 const json = async name => JSON.parse(await readFile(scratch + '/' + name + '.json', 'utf8'))
 async function fetchRecord(id) {
   const res = await fetch(process.env.ANBOT_APDS_ORIGIN + '/records/sync?id=' + encodeURIComponent(id))
@@ -106,16 +111,8 @@ assert.equal(response.parsed.reply, parent)
 assert.equal(response.parsed.replyto, writer)
 assert.equal(response.parsed.anbot_media.length, 1)
 const pushed = await read(update)
-profile(pushed, writer, 'Repository bot')
+profile(pushed, pusher, 'Patch bot v2')
 assert.equal(pushed.parsed.previous, first.updateId)
-const receipt = await read(pushed.parsed.pushId)
-profile(receipt, writer, 'Repository bot')
-const signedPush = await readMessage(receipt.parsed.announcement)
-profile(signedPush, pusher, 'Patch bot v2')
-assert.equal(signedPush.parsed.commit, pushed.parsed.commit)
-const visible = await read(post)
-profile(visible, pusher, 'Patch bot v2', signedPush.parsed.image)
-assert.match(visible.parsed.body, /Pushed \[/)
 profile(await read(cleared), pusher, 'Patch bot v3', '')
-console.log('PASS: signed profiles survive CLI posts, replies, Git updates, receipts, and push announcements.')
+console.log('PASS: signed profiles survive CLI posts, replies, and Git updates.')
 JS

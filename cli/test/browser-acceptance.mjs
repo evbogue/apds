@@ -100,8 +100,8 @@ try {
   await grant.getByRole('button', { name: 'Grant access' }).click()
   await page.getByText(key, { exact: true }).waitFor()
   const newUrl = '/git/' + created + '.git'
-  const first = JSON.parse(cli('push', '--data', developer, '--source', join(dir, 'source'),
-    '--repo=' + created, '--peer', gateway + newUrl, '--branch', 'main'))
+  cli('sync', '--data', developer, '--repo=' + created, '--peer', relay.replace('http:', 'ws:'))
+  const first = JSON.parse(cli('publish', '--data', developer, '--source', join(dir, 'source'), '--branch', 'main'))
   const { records: [record] } = await (await fetch(relay + '/records/sync?id=' + encodeURIComponent(first.updateId))).json()
   assert.equal(record.signature.slice(0, 44), key)
   await page.reload()

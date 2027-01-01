@@ -3,8 +3,8 @@ import { basename, dirname } from 'node:path'
 import { gitEnv, gitOptions } from './repository.mjs'
 import { requireThat } from './core.mjs'
 
-export function serveGit(request, response, bare, endpoint, query, write = false) {
-  const child = spawn('git', [...gitOptions, '-c', `http.receivepack=${write}`, 'http-backend'], {
+export function serveGit(request, response, bare, endpoint, query) {
+  const child = spawn('git', [...gitOptions, '-c', 'http.receivepack=false', 'http-backend'], {
     env: {
       ...gitEnv,
       GIT_PROJECT_ROOT: dirname(bare),

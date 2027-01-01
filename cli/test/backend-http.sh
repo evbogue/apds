@@ -87,7 +87,7 @@ node "$cli" publish --data "$scratch/node" --source "$scratch/source" --branch m
 author=$(node "$cli" identity --data "$scratch/agent")
 other=$(node "$cli" identity --data "$scratch/peer")
 printf '%s\n%s\n' "$author" "$other" >"$scratch/allowlist"
-node "$cli" serve --data "$scratch/node" --port "$port" --enable-push >"$scratch/url" &
+node "$cli" serve --data "$scratch/node" --port "$port" >"$scratch/url" &
 server=$!
 for attempt in 1 2 3 4 5; do
   if test -s "$scratch/url"; then break; fi
@@ -212,6 +212,50 @@ assert.equal(status.selection.ref, selection.ref)
 assert.equal(status.selection.updateId, selection.updateId)
 assert.deepEqual(Object.keys(status), ['selection'])
 JS
+node "$cli" identity --data "$scratch/outsider" >/dev/null
+node --input-type=module - "${cli%/*}" "$scratch/outsider" "$base/" <<'JS'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const [, , root, data, url] = process.argv
+const { createContentRecord } = await import(pathToFileURL(root + '/core.mjs'))
+const { loadIdentity } = await import(pathToFileURL(root + '/storage.mjs'))
+const legacy = await createContentRecord(await loadIdentity(data), JSON.stringify({ anbot: 1, type: 'post', text: 'Legacy JSON' }))
+const response = await fetch(new URL('/posts', url), {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(legacy)
+})
+assert.equal(response.status, 400)
+JS
+node --input-type=module - "${cli%/*}" "$scratch/outsider" "$base/" <<'JS'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+const [, , root, data, url] = process.argv
+const { createPost } = await import(pathToFileURL(root + '/social.mjs'))
+const { loadIdentity } = await import(pathToFileURL(root + '/storage.mjs'))
+const { hashString } = await import(pathToFileURL(root + '/wiredove-sync.mjs'))
+const { yaml } = await import(pathToFileURL(root + '/vendor/apds/yaml.js'))
+const identity = await loadIdentity(data)
+const submit = record => fetch(new URL('/posts', url), {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(record)
+})
+// A submission carrying previous verifies and keeps the link.
+const first = await createPost(identity, 'Chain root', undefined, undefined, {})
+assert.equal((await submit(first)).status, 201)
+const second = await createPost(identity, 'Chain child', undefined, undefined, { previous: first.id })
+assert.equal((await submit(second)).status, 201)
+const served = await (await fetch(new URL('/raw?post=' + encodeURIComponent(second.id), url))).json()
+assert.equal((await yaml.parse(served.content)).previous, first.id)
+// A malformed previous is a 400.
+const malformed = await createPost(identity, 'Bad link', undefined, undefined, { previous: 'not-a-hash' })
+assert.equal((await submit(malformed)).status, 400)
+// A submission whose previous post is not held is accepted, not rejected.
+const unheld = await createPost(identity, 'Orphan link', undefined, undefined, { previous: await hashString('never-held') })
+assert.equal((await submit(unheld)).status, 201)
+JS
+
+# The gateway is read-only over Git.
+test "$(curl -s -o /dev/null -w '%{http_code}' "$url/info/refs?service=git-receive-pack")" = 404
+test "$(curl -s -o /dev/null -w '%{http_code}' "$url/anbot-auth")" = 404
+
 post=$(node "$cli" post --data "$scratch/agent" --url "$base" --text 'Hello <script>alert(1)</script>
 Second line' |
   node -pe 'JSON.parse(require("node:fs").readFileSync(0)).id')

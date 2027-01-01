@@ -145,9 +145,10 @@ async function push(spec) {
       const { identity, path } = await signer()
       const { updateId } = state.selection
       persist(root, 'pending.json', JSON.stringify({ commit, previous: updateId }), true)
-      const result = await publish(root, identity, gitDir, state.ref.slice('refs/heads/'.length), undefined,
-        updateId, undefined, state.conflict ? state.tips.map(tip => tip.id).filter(id => id !== updateId) : [],
-        undefined, { profileRoot: path, commit })
+      const result = await publish(root, identity, gitDir, state.ref.slice('refs/heads/'.length), {
+        expectedUpdate: updateId, profileRoot: path, commit,
+        mergeParents: state.conflict ? state.tips.map(tip => tip.id).filter(id => id !== updateId) : []
+      })
       note('signed update ' + result.updateId + ' as ' + identity.author)
       await deliver(result)
     }

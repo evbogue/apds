@@ -103,7 +103,7 @@ head1=$(git -C "$scratch/source" rev-parse HEAD)
 
 ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" publish --data "$scratch/a" --source "$scratch/source" --branch main --port "$portA" >/dev/null
 ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" identity --data "$scratch/a" >"$scratch/allowlist"
-ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" serve --data "$scratch/a" --port "$portA" --enable-push >"$scratch/urla" &
+ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" serve --data "$scratch/a" --port "$portA" >"$scratch/urla" &
 serverA=$!
 await_file "$scratch/urla"
 
@@ -121,12 +121,11 @@ printf 'v2\n' >"$scratch/source/file.txt"
 git -C "$scratch/source" add .
 git -C "$scratch/source" -c user.name=Test -c user.email=test@example.invalid commit -q -m v2
 head2=$(git -C "$scratch/source" rev-parse HEAD)
-ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" push --data "$scratch/a" --source "$scratch/source" --url "$(cat "$scratch/urla")"
+ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_a" node "$cli" publish --data "$scratch/a" --source "$scratch/source" --branch main >/dev/null
 ANBOT_APDS_ORIGIN="http://127.0.0.1:$apds_port_b" node "$cli" sync --data "$scratch/b" --url "http://127.0.0.1:$portA" >/dev/null
 git -C "$scratch/clone" fetch -q origin
 test "$(git -C "$scratch/clone" rev-parse origin/main)" = "$head2"
 git -C "$scratch/clone" merge-base --is-ancestor "$head1" "$head2"
-node ./test/records-fixture.mjs "http://127.0.0.1:$portB" | grep -F "$head2" >/dev/null
 
 # (2b) A post published on A replicates to B through sync. B stores it in
 # APDS, serves it on /records/sync, and a re-pull stores nothing.
@@ -222,7 +221,6 @@ for port in "$portA" "$portB"; do
     node -pe 'JSON.parse(require("node:fs").readFileSync(0)).map(record => record.content).join("\n")')
   test "$(printf '%s' "$feed" | grep -c 'Post composed on A')" -eq 1
   test "$(printf '%s' "$feed" | grep -c 'Reply composed on B')" -eq 1
-  test "$(printf '%s' "$feed" | grep -F 'Pushed [' | grep -c "$head2")" -eq 1
 done
 # (4) Head discovery, direct retrieval, and gap repair (SYNC work order §3).
 # Build fixtures on A: a chain p1 -> p2 -> p3, a fork from p1, a legacy

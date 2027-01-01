@@ -89,6 +89,9 @@ works as bob git -C "$scratch/b" push --dry-run
 test "$(update bob)" = "$before" || fail 'dry run signed an update'
 works as bob git -C "$scratch/b" push -q
 test "$(update bob)" != "$before" || fail 'push signed nothing'
+signer=$(curl -fsSG "http://127.0.0.1:$bob_port/records/sync" --data-urlencode "id=$(update bob)" |
+  node -pe 'JSON.parse(require("fs").readFileSync(0)).records[0].signature.slice(0, 44)')
+test "$signer" = "$(cat "$scratch/bob.key")" || fail 'the delegated writer did not sign its update'
 works as alice git -C "$scratch/a" pull -q --ff-only
 same a b
 before=$(update bob)
@@ -139,6 +142,30 @@ echo 'PASS: two disconnected pushes are joined by pushing their merge'
 works as bob git clone -q "$url" "$scratch/fresh"
 same a fresh
 git -C "$scratch/fresh" fsck --full --strict >/dev/null 2>&1
+as bob node "$cli" clone "$repo" "$scratch/hash" --data "$scratch/bob/hash-state" \
+  --peer "ws://127.0.0.1:$bob_port" >/dev/null 2>"$scratch/out" || fail "hash clone: $(cat "$scratch/out")"
+same a hash
+test "$(git -C "$scratch/hash" remote get-url origin)" = "$url"
+test "$(git -C "$scratch/hash" rev-parse --abbrev-ref '@{upstream}')" = origin/main
+commit alice "$scratch/a" AfterHashClone
+works as alice git -C "$scratch/a" push -q
+works as bob git -C "$scratch/hash" pull -q --ff-only
+same a hash
+
+# Revoking a writer uses the state that git keeps current, with the owner's key.
+as alice node "$cli" writers --data "$scratch/alice/.local/state/apds-git/$repo" \
+  --identity-data "$scratch/alice/key" --owner-only >/dev/null
+commit alice "$scratch/a" Revoked
+works as alice git -C "$scratch/a" push -q
+works as bob git -C "$scratch/b" pull -q --ff-only
+same a b
+commit bob "$scratch/b" AfterRevocation
+before=$(update bob)
+refused as bob git -C "$scratch/b" push
+says 'not a writer'
+test "$(update bob)" = "$before" || fail 'a revoked writer signed an update'
+works as alice git -C "$scratch/a" pull -q --ff-only
+echo 'PASS: a revoked writer is refused, and keeps the history it helped write'
 
 # An empty repository can be cloned, and its owner makes the first push.
 as alice node "$cli" init --data "$scratch/alice/empty" --identity-data "$scratch/alice/key" --name Empty --branch main >"$scratch/empty.json"

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { bundlePayloadPlan, bundlePrerequisites, checkpointDue, fullBundleFormat, incrementalBundleFormat, maxBundleIncrements } from './git-bundles.mjs'
 import {
@@ -8,7 +8,7 @@ import {
 } from './storage.mjs'
 import { checkConflictingTips, chooseWriterPolicy, readAuthorizedUpdate, readSignedGitRecord, readWriterPolicies, updateParents, verifyMergeProposal, walkWriterEpoch, writerAllowed } from './git-writers.mjs'
 import { base64Encode, decodeHash, maxManifest, recordAuthor, validateManifest } from './core.mjs'
-import { isGitRecordType, peekRecordType, verifyGitRecord, verifyPushAnnouncement, verifyPushReceipt } from './git-records.mjs'
+import { isGitRecordType, peekRecordType, verifyGitRecord } from './git-records.mjs'
 
 import { publishingProfile } from './social-store.mjs'
 
@@ -204,7 +204,8 @@ export function checkoutRoot(source) {
   return git(source, 'rev-parse', '--show-toplevel')
 }
 
-export async function publish(root, identity, source, branch, name, expectedUpdate, push, mergeParents = [], proposal, { full = false, profileRoot = root, commit } = {}) {
+export async function publish(root, identity, source, branch,
+  { name, expectedUpdate, mergeParents = [], proposal, full = false, profileRoot = root, commit } = {}) {
   const ref = `refs/heads/${branch}`
   git(source, 'check-ref-format', ref)
   requireThat(git(source, 'rev-parse', '--show-object-format') === 'sha1',
@@ -236,10 +237,6 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       const policies = await readWriterPolicies(read, previous.repoId, owner, policyId)
       const policy = policies.get(policyId)
       requireThat(writerAllowed(policy, identity.author, owner, ref), 'This identity is not a writer for this ref')
-      if (policy && push) {
-        requireThat(writerAllowed(policy, recordAuthor(push.announcement), owner, ref),
-          'Push requester is not a writer for this ref')
-      }
       requireThat(!policy || selected.policy === policyId || previous.updateId === policy.base,
         'Sync the active writer policy base before publishing')
       verifyFastForward(snapshot, selected.commit, commit)
@@ -298,18 +295,15 @@ export async function publish(root, identity, source, branch, name, expectedUpda
       ? { format: incrementalBundleFormat, id: bundleId, baseCommit: candidateBase }
       : { format: fullBundleFormat, id: bundleId }
 
-    // Updates and receipts carry the writer's profile, even when someone else pushed.
+    // Records carry the writer's profile.
     const profile = await publishingProfile(profileRoot, identity.author)
     const repoId = previous?.repoId ??
       await writeGitRecord(root, identity, { anbot: 1, type: 'git-repo', name, defaultRef: ref }, '', profile)
-    const pushId = push && await writeGitRecord(root, identity, {
-      anbot: 1, type: 'git-push-receipt', repo: { format: 'anproto', id: repoId }, ...push
-    }, '', profile)
     const updateId = await writeGitRecord(root, identity, {
       anbot: 1, type: 'git-update', repo: { format: 'anproto', id: repoId },
       ref, objectFormat: 'sha1', commit, bundle: descriptor,
       previous: previous?.updateId ?? null, policy: previous?.policyId ?? undefined,
-      mergeParents: mergeParents.length ? mergeParents : undefined, proposal, pushId
+      mergeParents: mergeParents.length ? mergeParents : undefined, proposal
     }, '', profile)
     const selection = { repoId, ref, updateId, policyId: previous?.policyId }
     await materialize(root, selection, work)
@@ -361,84 +355,6 @@ export async function createEmptyRepository(root, identity, name, ref = 'refs/he
   const selection = { repoId, ref, updateId: null, policyId: null }
   await createFsStore(root).putSelection(selection)
   return { ...selection, repoHash: recordPath(repoId), owner: identity.author }
-}
-
-export async function authorizeSharedPush(root, author, ref) {
-  const store = createFsStore(root)
-  const selection = await store.getSelection()
-  requireThat(selection?.ref === ref, 'Push targets another ref')
-  if (!selection.policyId) return
-  const owner = await validateRepository(root, selection.repoId)
-  const policies = await readWriterPolicies(id => readSignedGitRecord(store, id),
-    selection.repoId, owner, selection.policyId)
-  requireThat(writerAllowed(policies.get(selection.policyId), author, owner, ref),
-    'Push requester is not a writer for this ref')
-}
-
-export async function stageReceive(root, identity, directory) {
-  const selection = readState(root, 'selected.json')
-  const bare = await materialize(root, selection, directory)
-  const { ref, updateId, repoId } = selection
-  const before = gitOrNull(bare, 'rev-parse', ref)
-  const hooks = join(bare, 'hooks')
-  mkdirSync(hooks, { recursive: true })
-  writeFileSync(join(hooks, 'pre-receive'), `#!/bin/sh
-while read -r old new ref; do
-  if [ "$ref" != "$ANBOT_RECEIVE_REF" ]; then
-    echo "Only $ANBOT_RECEIVE_REF may be pushed" >&2
-    exit 1
-  fi
-done
-`, { mode: 0o700 })
-  return {
-    bare, hooks, ref,
-    async publish({ identity: author, announcement }) {
-      const commit = git(bare, 'rev-parse', ref)
-      if (commit === before) return
-      const intent = await verifyPushAnnouncement(announcement, author, repoId)
-      requireThat(intent.ref === ref && intent.commit === commit, 'Announcement does not match pushed ref and commit')
-      const range = before ? `${before}..${commit}` : commit
-      const count = Number(git(bare, 'rev-list', '--count', range))
-      const commits = git(bare, 'rev-list', '--max-count=20', range).split('\n').map(hash => ({
-        hash, subject: git(bare, 'show', '-s', '--format=%<(240,trunc)%s', hash)
-      }))
-      return publish(root, identity, bare, ref.slice('refs/heads/'.length), undefined, updateId,
-        { announcement, count, commits })
-    }
-  }
-}
-
-export async function readPushAnnouncements(root) {
-  const selection = readState(root, 'selected.json')
-  if (!selection) return []
-  const { repoId, updateId } = selection
-  if (!updateId) return []
-  const publisher = await validateRepository(root, repoId)
-  const store = createFsStore(root)
-  const read = id => readSignedGitRecord(store, id)
-  const seen = new Set()
-  const posts = []
-  const pending = [updateId]
-  while (pending.length) {
-    const id = pending.pop()
-    if (seen.has(id)) continue
-    seen.add(id)
-    const { body: update, author } = await readAuthorizedUpdate(read, repoId, publisher, id)
-    requireThat(update?.type === 'git-update' && update.repo?.id === repoId, 'Invalid Git update history')
-    let push
-    if (update.pushId && await store.getRecord(update.pushId)) {
-      push = await readGitRecord(root, author, update.pushId)
-      requireThat(push.type === 'git-push-receipt' && push.repo?.id === repoId, 'Invalid Git push receipt')
-    }
-    if (push) {
-      const { announcement, count, commits } = push
-      const post = await verifyPushReceipt(push, repoId)
-      requireThat(post.ref === update.ref && post.commit === update.commit, 'Mismatched Git announcement')
-      posts.push({ ...post, updateId: id, count, commits, record: announcement, receiptId: update.pushId })
-    }
-    pending.push(...updateParents(update).reverse())
-  }
-  return posts
 }
 
 export async function selectedRepository(root, verified) {
@@ -964,7 +880,7 @@ export async function createFork(root, identity, source, branch, name, upstream)
     forkOf: { format: 'anproto', id: upstream.id, update: upstream.update, commit: upstream.commit }
   })
   persist(root, 'selected.json', JSON.stringify({ repoId, ref, updateId: null, policyId: null }))
-  const result = await publish(root, identity, source, branch, name, undefined, undefined)
+  const result = await publish(root, identity, source, branch, { name })
   return { ...result, forkOf: upstream }
 }
 
