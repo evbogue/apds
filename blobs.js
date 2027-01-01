@@ -4,8 +4,8 @@
 // so any host (a relay, a personal server, an agent) can expose its local
 // blob store without reimplementing routing, validation, or headers.
 //
-// Runtime-agnostic: uses only global Request/Response. Works in Deno,
-// Node 18+, browsers, and edge workers. No dependencies.
+// Uses only global Request/Response. Works in Node 18+, browsers, and edge
+// workers. No dependencies.
 //
 // Usage:
 //
@@ -14,8 +14,8 @@
 //
 //   const serveBlob = createBlobHandler({ get: (hash) => apds.get(hash) })
 //
-//   // Deno:
-//   Deno.serve(async (req) => (await serveBlob(req)) ?? new Response('not found', { status: 404 }))
+//   // In a fetch-style handler:
+//   const handle = async (request) => (await serveBlob(request)) ?? new Response('not found', { status: 404 })
 //
 //   // Node (node:http):
 //   // convert the incoming message to a Request, or call handleBlobRequest()

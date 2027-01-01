@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -85,7 +85,6 @@ test('polls stay fast as signed records accumulate (incremental rebuild)', { tim
     APDS_DATA_DIR: directory,
     APDS_HOST: '127.0.0.1',
     APDS_PORT: '0',
-    APDS_NAMESPACE: 'apds-rebuild-' + randomUUID(),
     APDS_PEER: '',
     APDS_GIT_REPOS: ''
   }
@@ -202,7 +201,6 @@ test('AndFS blocks are served at /blobs/<43-char> as well as /andfs/blocks/', { 
     APDS_DATA_DIR: directory,
     APDS_HOST: '127.0.0.1',
     APDS_PORT: '0',
-    APDS_NAMESPACE: 'apds-blobs-' + randomUUID(),
     APDS_PEER: '',
     APDS_GIT_REPOS: ''
   }
@@ -237,7 +235,7 @@ test('image reconciliation survives restart and stores verified blocks and metad
   const secondDir = await mkdtemp(join(tmpdir(), 'apds-image-b-'))
   t.after(() => Promise.all([firstDir, secondDir].map(dir => rm(dir, { recursive: true, force: true }))))
   const env = dir => ({ ...process.env, APDS_DATA_DIR: dir, APDS_HOST: '127.0.0.1', APDS_PORT: '0',
-    APDS_NAMESPACE: 'apds-image-' + randomUUID(), APDS_PEER: '', APDS_GIT_REPOS: '' })
+    APDS_PEER: '', APDS_GIT_REPOS: '' })
   const a = await launch(t, env(firstDir))
   const secondEnv = { ...env(secondDir), APDS_PEER: a.http.replace('http:', 'ws:') }
   let b = await launch(t, secondEnv)

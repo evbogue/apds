@@ -49,6 +49,7 @@ lib/andfs-blocks.mjs
 lib/author-tips.mjs
 lib/base64.js
 lib/cachekv.js
+lib/delete-requests.js
 lib/durable-node.mjs
 lib/git-gossip.mjs
 lib/git-peer.mjs

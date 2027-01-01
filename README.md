@@ -59,10 +59,8 @@ the original signed bytes.
 
 ## Relay runtime support
 
-The standalone relay runs on Deno and Node. Both launchers use the same
-HTTP routes, blob handling, gossip, WebSocket messages, and signed-record
-logic. Deno continues to use its existing store. Node uses a private
-directory for relay state. Private keys and metadata are stored separately
+The standalone relay runs on Node 22 or newer. It uses a private directory
+for relay state. Private keys and metadata are stored separately
 from digest-addressed public content. Existing private keys migrate on first
 access; keep a backup of relay state before upgrading. Browser storage uses
 the same separation and retains its existing namespace for public content.
@@ -70,27 +68,19 @@ the same separation and retains its existing namespace for public content.
 Run from the APDS checkout:
 
 ```sh
-APDS_HOST=127.0.0.1 APDS_PORT=9000 deno run --no-lock -A serve.js
 npm ci
-APDS_DATA_DIR=/path/to/private/apds-state APDS_PORT=9001 node serve-node.mjs
+APDS_DATA_DIR=/path/to/private/apds-state APDS_PORT=9000 node serve-node.mjs
 ```
 
-Node requires Node 22 or newer and binds to loopback by default. Deno's
-existing defaults are port 9000 on all interfaces and namespace `apdsv1`.
-Set `APDS_NAMESPACE` for an isolated Deno relay. Give each relay its own
-writable state.
+The relay binds to loopback by default. Give each relay its own writable state.
 
-Set `APDS_PEER=ws://127.0.0.1:9000` when starting the Node instance above,
-or point a Deno instance at the Node relay. Configure the URL on one end
-of the pair. Either runtime can dial the other, and the connection
-relays new signed records and handles missing-blob requests in both
-directions. The dialer reconnects after disconnect. Use a verified snapshot
-to seed historical state.
+Set `APDS_PEER=wss://relay.example/` to connect to another relay. Configure the
+URL on one end of the pair. The connection relays new signed records and handles
+missing-blob requests in both directions. The dialer reconnects after
+disconnect. Use a verified snapshot to seed historical state.
 
-Run `npm test` with both runtimes installed to check loopback replication
-in both connection directions, missing blobs, HTTP reads, and a Node
-restart. Production remains on Deno. Historical-state import and Wiredove
-acceptance are pending.
+Run `npm test` to check loopback replication between two relays, missing blobs,
+HTTP reads, and a restart.
 
 ### Delete requests
 
@@ -122,7 +112,7 @@ published by accident on December 27, 2026.
 (a relay, a personal server, an agent) can serve blobs by their 44-character
 ANProto hash without reimplementing routing, validation, or headers.
 
-Runtime-agnostic (Deno, Node 18+, browsers, edge workers), no dependencies:
+Uses only the standard Request and Response (Node 18+, browsers, edge workers), no dependencies:
 
 ```js
 import { createBlobHandler } from './blobs.js'
@@ -130,8 +120,8 @@ import { apds } from './apds.js'
 
 const serveBlob = createBlobHandler({ get: (hash) => apds.get(hash) })
 
-// Deno:
-Deno.serve(async (req) => (await serveBlob(req)) ?? new Response('not found', { status: 404 }))
+// In a fetch-style handler:
+const handle = async (request) => (await serveBlob(request)) ?? new Response('not found', { status: 404 })
 ```
 
 - `GET /blobs/<hash>` → 200 with the blob bytes, or 404 when unknown.

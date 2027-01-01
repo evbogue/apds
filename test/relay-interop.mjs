@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -22,10 +21,8 @@ async function waitFor(check, description) {
   assert.fail(description)
 }
 
-async function launch(t, runtime, env) {
-  const child = runtime === 'node'
-    ? spawn(process.execPath, ['serve-node.mjs'], { env })
-    : spawn('deno', ['run', '--no-lock', '-A', 'serve.js'], { env })
+async function launch(t, name, env) {
+  const child = spawn(process.execPath, ['serve-node.mjs'], { env })
   let output = ''
   let failure
   const stop = () => new Promise(resolve => {
@@ -43,7 +40,7 @@ async function launch(t, runtime, env) {
     const port = output.match(/listening on (?:http:\/\/)?127\.0\.0\.1:(\d+)/i)?.[1]
     const publicKey = output.match(/pubkey: (\S+)/)?.[1]
     return port && publicKey && { port, publicKey }
-  }, `${runtime} did not start`)
+  }, `${name} did not start`)
   return { http: `http://127.0.0.1:${port}`, ws: `ws://127.0.0.1:${port}`, publicKey, stop, logs: () => output, connected: () => output.includes('CONNECTED!') }
 }
 
@@ -80,67 +77,64 @@ async function verify(relay, { body, hash, signature }) {
   assert.ok((await timeline.json()).some(item => item.sig === signature && item.text === body))
 }
 
-for (const [first, second] of [['deno', 'node'], ['node', 'deno']]) {
-  test(`${second} dials ${first} and both replicate signed records`, { timeout: 30000 }, async t => {
-    const directory = await mkdtemp(join(tmpdir(), 'apds-interop-'))
-    const env = {
-      ...process.env,
-      APDS_DATA_DIR: directory,
-      APDS_HOST: '127.0.0.1',
-      APDS_PORT: '0',
-      APDS_NAMESPACE: 'apds-interop-' + randomUUID(),
-      APDS_PEER: ''
-    }
-    try {
-      const listener = await launch(t, first, env)
-      const keypair = await an.gen()
-      const fromListener = await record(keypair, first + ' payload')
-      const fromDialer = await record(keypair, second + ' payload')
-      // The receiving relay must fetch this blob by hash after the signature arrives.
-      await publish(listener, fromListener.body)
-      const dialer = await launch(t, second, { ...env, APDS_PEER: listener.ws })
-      await waitFor(() => listener.connected() && dialer.connected(), 'peers did not connect')
-      await publish(listener, fromListener.signature)
-      await verify(dialer, fromListener)
-      await publish(dialer, fromDialer.body, fromDialer.signature)
-      await verify(listener, fromDialer)
-      for (const relay of [listener, dialer]) {
-        await new Promise((resolve, reject) => {
-          const socket = new WebSocket(relay.ws + '/unused-publisher', { handshakeTimeout: 3000 })
-          socket.once('error', reject)
-          socket.once('open', () => {
-            socket.close()
-            reject(Error('Unknown path accepted a WebSocket upgrade'))
-          })
-          socket.once('unexpected-response', (_request, response) => {
-            response.resume()
-            if (response.statusCode === 404) resolve()
-            else reject(Error('Expected HTTP 404, got ' + response.statusCode))
-          })
+test('one relay dials another and both replicate signed records', { timeout: 30000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'apds-interop-'))
+  const env = {
+    ...process.env,
+    APDS_HOST: '127.0.0.1',
+    APDS_PORT: '0',
+    APDS_PEER: ''
+  }
+  const listenerEnv = { ...env, APDS_DATA_DIR: join(directory, 'listener') }
+  const dialerEnv = { ...env, APDS_DATA_DIR: join(directory, 'dialer') }
+  try {
+    const listener = await launch(t, 'listener', listenerEnv)
+    const keypair = await an.gen()
+    const fromListener = await record(keypair, 'listener payload')
+    const fromDialer = await record(keypair, 'dialer payload')
+    // The receiving relay must fetch this blob by hash after the signature arrives.
+    await publish(listener, fromListener.body)
+    const dialer = await launch(t, 'dialer', { ...dialerEnv, APDS_PEER: listener.ws })
+    await waitFor(() => listener.connected() && dialer.connected(), 'peers did not connect')
+    await publish(listener, fromListener.signature)
+    await verify(dialer, fromListener)
+    await publish(dialer, fromDialer.body, fromDialer.signature)
+    await verify(listener, fromDialer)
+    for (const relay of [listener, dialer]) {
+      await new Promise((resolve, reject) => {
+        const socket = new WebSocket(relay.ws + '/unused-publisher', { handshakeTimeout: 3000 })
+        socket.once('error', reject)
+        socket.once('open', () => {
+          socket.close()
+          reject(Error('Unknown path accepted a WebSocket upgrade'))
         })
-        const preflight = await fetch(relay.http + '/gossip', { method: 'OPTIONS' })
-        assert.equal(preflight.status, 204)
-        assert.equal(preflight.headers.get('access-control-allow-origin'), '*')
-        const share = await fetch(relay.http + '/share')
-        assert.equal(share.status, 200)
-        assert.match(share.headers.get('content-type'), /^text\/html/)
-        await share.text()
-      }
-      const node = first === 'node' ? listener : dialer
-      const deno = first === 'deno' ? listener : dialer
-      await deno.stop()
-      await node.stop()
-      const reopened = await launch(t, 'node', env)
-      assert.equal(reopened.publicKey, node.publicKey)
+        socket.once('unexpected-response', (_request, response) => {
+          response.resume()
+          if (response.statusCode === 404) resolve()
+          else reject(Error('Expected HTTP 404, got ' + response.statusCode))
+        })
+      })
+      const preflight = await fetch(relay.http + '/gossip', { method: 'OPTIONS' })
+      assert.equal(preflight.status, 204)
+      assert.equal(preflight.headers.get('access-control-allow-origin'), '*')
+      const share = await fetch(relay.http + '/share')
+      assert.equal(share.status, 200)
+      assert.match(share.headers.get('content-type'), /^text\/html/)
+      await share.text()
+    }
+    await dialer.stop()
+    await listener.stop()
+    for (const [relay, env] of [[listener, listenerEnv], [dialer, dialerEnv]]) {
+      const reopened = await launch(t, 'reopened relay', env)
+      assert.equal(reopened.publicKey, relay.publicKey)
       await verify(reopened, fromListener)
       await verify(reopened, fromDialer)
       await reopened.stop()
-    } finally {
-      await rm(directory, { recursive: true, force: true })
     }
-  })
-}
-
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 test('Node relay retries a peer that is offline at startup', { timeout: 15000 }, async t => {
   const reserved = createServer()
