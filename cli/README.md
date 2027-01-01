@@ -145,6 +145,11 @@ re-pull is a no-op. The command prints JSON with the repository ID, ref,
 selected update ID, and counts of stored records, fetched blocks, and
 stored posts.
 
+Sync and clone keep every signed update but download only the bundles the
+selected revision needs: its newest full bundle and any later increments.
+Older full bundles stay with the peers that hold them. To recover the bundle
+for an older update, clone that exact update.
+
 Sync also replicates the social feed: verified posts from the other node
 are stored in the local `posts/` directory and served through the social poll, with no
 effect on the git chain or the selection. A pull that brings only new

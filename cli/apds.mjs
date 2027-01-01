@@ -680,30 +680,36 @@ async function replicateToPeers(root, peers, recordIds, repoId, updateId) {
   const history = [...updates.values()]
   const mixed = history.some(({ body }) =>
     body.repo.id === repoId && body.bundle.format === incrementalBundleFormat)
+  const plan = await bundlePayloadPlan(selected, id => {
+    const entry = updates.get(id)
+    requireThat(entry, 'Missing local Git bundle predecessor')
+    return entry
+  })
+  // A clone keeps only the bundles its head needs. Offer older ones when held.
+  const needed = new Set(plan.map(({ record }) => record.id))
   const payloads = mixed
-    ? [...await bundlePayloadPlan(selected, id => {
-        const entry = updates.get(id)
-        requireThat(entry, 'Missing local Git bundle predecessor')
-        return entry
-      }), ...history.filter(({ body }) => body.repo.id !== repoId)]
+    ? [...plan, ...history.filter(({ body }) => body.repo.id !== repoId)]
     : history
   const blocks = []
   const blockSeen = new Set()
   const bundleByUpdate = new Map()
   for (const { record, body } of payloads) {
     const bundle = body.bundle.id
-    bundleByUpdate.set(record.id, bundle)
-    if (blockSeen.has(bundle)) continue
+    if (blockSeen.has(bundle)) {
+      bundleByUpdate.set(record.id, bundle)
+      continue
+    }
     const manifestBytes = await store.getBlock(bundle, maxManifest)
+    if (!manifestBytes && !needed.has(record.id)) continue
     requireThat(manifestBytes, 'Missing local bundle manifest ' + bundle)
     const manifest = validateManifest(manifestBytes)
     requireThat(manifest.size > 0, 'Invalid Git bundle manifest ' + bundle)
-    for (const [hash, bytes] of [[bundle, manifestBytes],
-      ...await Promise.all(manifest.chunks.map(async chunk => {
-        const chunkBytes = await store.getBlock(chunk, maxManifest)
-        requireThat(chunkBytes, 'Missing local bundle chunk ' + chunk)
-        return [chunk, chunkBytes]
-      }))]) {
+    const chunks = await Promise.all(manifest.chunks.map(async chunk => [chunk, await store.getBlock(chunk, maxManifest)]))
+    const missing = chunks.find(([, bytes]) => !bytes)
+    if (missing && !needed.has(record.id)) continue
+    requireThat(!missing, 'Missing local bundle chunk ' + missing?.[0])
+    bundleByUpdate.set(record.id, bundle)
+    for (const [hash, bytes] of [[bundle, manifestBytes], ...chunks]) {
       if (!blockSeen.has(hash)) { blockSeen.add(hash); blocks.push({ hash, bytes }) }
     }
   }
@@ -984,7 +990,7 @@ async function main() {
       requireThat(values.peer?.length, 'At least one --peer is required')
       for (const peer of values.peer) {
         const remote = parseNodeUrl(peer)
-        await pullFromPeer(root, remote.origin, { expectedRepo: repoHash })
+        await pullFromPeer(root, remote.origin, { expectedRepo: repoHash, pinnedUpdate: pinned })
       }
     }
     const scratch = mkdtempSync(join(dirname(directory), '.apds-clone-'))

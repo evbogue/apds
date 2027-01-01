@@ -5,10 +5,12 @@
 // pull(store, baseUrl, { verifyBundle }) fetches the peer's poll pages,
 // verifies each record envelope and content before storing it, follows the
 // repository's update chain back until it reaches updates already held,
-// fetches the missing manifest and chunks for the new segment, and calls
-// verifyBundle before writing the selection. The default verifyBundle
-// reassembles the bundle from the store and verifies its size; Node passes
-// a hook that runs the Git materialize path. Partial failure never advances
+// fetches the missing manifests and chunks the selected head needs, and calls
+// verifyBundle before writing the selection. That is its newest full bundle
+// plus later increments: older full bundles repeat the same Git history, so
+// they stay with the peer. options.pinnedUpdate also fetches one older update.
+// The default verifyBundle reassembles the bundle from the store and verifies
+// its size; Node passes a hook that runs the Git materialize path. Partial failure never advances
 // the selection. Re-pulling is a no-op: records and blocks already held
 // are skipped.
 //
@@ -149,7 +151,7 @@ function isGitUpdate(body, repoId, supportsIncremental) {
 
 export async function pull(store, baseUrl, options = {}) {
   const base = baseUrl?.replace(/\/+$/, '')
-  const { transport, expectedRepo, releaseRevision } = options
+  const { transport, expectedRepo, releaseRevision, pinnedUpdate } = options
   // The block verifier alone cannot prove a prerequisite is present and
   // cleanly applied. Do not let a browser/block-only caller opt in.
   const supportsIncremental = options.verifyIncrementalBundles === true &&
@@ -638,8 +640,14 @@ export async function pull(store, baseUrl, options = {}) {
         'First Git update must extend the empty repository base')
     }
 
+    const payloadPlan = update => bundlePayloadPlan(update,
+      id => readAuthorizedUpdate(readProposalDependency, repoId, publisher, id))
+    const pinnedPayloads = pinnedUpdate && pinnedUpdate !== head.record.id
+      ? await payloadPlan(await readAuthorizedUpdate(readProposalDependency, repoId, publisher, pinnedUpdate))
+      : []
     if (previous?.updateId === head.record.id && segment.length === 0) {
-      return { repoId, ref: head.body.ref, updateId: head.record.id, stored, fetched: 0, posts, gaps, limitsHit, nextSince, cursorReplay }
+      for (const update of pinnedPayloads) fetched += await ensureBundle(update)
+      return { repoId, ref: head.body.ref, updateId: head.record.id, stored, fetched, posts, gaps, limitsHit, nextSince, cursorReplay }
     }
     const targets = segment.includes(head) ? segment : [head, ...segment]
     for (const update of targets) {
@@ -647,10 +655,7 @@ export async function pull(store, baseUrl, options = {}) {
     }
     // No historical Git payload is needed before a verified checkpoint,
     // but the signed records and authorization history stay available.
-    const payloads = supportsIncremental && targets.some(({ body }) => body.bundle.format === incrementalBundleFormat)
-      ? await bundlePayloadPlan(head,
-        id => readAuthorizedUpdate(readProposalDependency, repoId, publisher, id))
-      : targets
+    const payloads = [...await payloadPlan(head), ...pinnedPayloads]
     for (const update of payloads) {
       try {
         fetched += await ensureBundle(update)
